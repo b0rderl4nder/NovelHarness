@@ -1553,6 +1553,9 @@ fieldset.novel-canon-detail {
   padding-block: 8px;
   border-block: 1px solid var(--ms-border, var(--dsw-alias-border-l3, #36383f));
 }
+.novel-proposal-tool .novel-round-diff {
+  grid-template-columns: minmax(0, 1fr);
+}
 .novel-proposal-tool > button {
   padding: 8px 0;
   text-align: left;

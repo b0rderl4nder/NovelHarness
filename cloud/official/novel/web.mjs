@@ -11,6 +11,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { productionAuthority, productionCookies } from './production-wire.mjs';
 import { clientMediaFile } from './client-media.mjs';
+import { portableBookBackup } from './portable-backup.mjs';
+import { PORTABLE_BOOK_LIMIT } from '../../worker/shared/portable-book.mjs';
 import {
   assetEncoding,
   assetDeliveryHeaders,
@@ -140,6 +142,23 @@ export async function startNovelWeb(
   }
   const host = app.ctx.get('novelHost');
   assert(host && app.ctx.get('fs'));
+  const bookBackup = portableBookBackup({
+    ...app.storage,
+    host,
+    home,
+    persistence: app.ctx.get('sessionPersistence'),
+    attachments: app.ctx.get('attachments'),
+    readIdentity(id) {
+      const path = '/workspace/novels/' + id;
+      const title = app.ctx
+        .get('workspaceRegistry')
+        .list()
+        .find((entry) => entry.path === path)?.title;
+      return makeDocumentService(app.storage.fs, app.storage.db, id, { bookTitle: title }).run({
+        kind: 'identity',
+      });
+    },
+  });
   host.env.DSH_EDGE_ACCESS_KEY = ownerKey;
   host.novelReadSnapshots = createReadSnapshots();
   host.sessions.waitForInitialization = async () => {};
@@ -292,6 +311,45 @@ export async function startNovelWeb(
       return url.pathname === '/'
         ? new Response(null, { status: 302, headers: { location: '/login', 'cache-control': 'no-store' } })
         : json({ error: '请先登录。' }, 401);
+    const backupBookId = /^\/api\/novels\/(b-[a-f0-9]{32})\/portable-backup$/.exec(url.pathname)?.[1];
+    if (backupBookId || url.pathname === '/api/novel-portable-restore') {
+      try {
+        if (backupBookId && request.method === 'GET') {
+          const body = await bookBackup.capture(backupBookId, request.signal);
+          return new Response(body, {
+            headers: {
+              'content-type': 'application/json',
+              'cache-control': 'private, no-store',
+              'x-content-type-options': 'nosniff',
+              'content-disposition': 'attachment; filename="novel-backup.json"',
+            },
+          });
+        }
+        if (!backupBookId && request.method === 'POST') {
+          if (!request.headers.get('content-type')?.startsWith('application/json'))
+            return json({ error: '请选择 JSON 备份。' }, 415);
+          if (Number(request.headers.get('content-length')) > PORTABLE_BOOK_LIMIT)
+            return json({ error: '便携备份超过 32 MiB 上传上限。' }, 413);
+          const body = await boundedBody(request, PORTABLE_BOOK_LIMIT);
+          let input;
+          try {
+            input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+          } catch {
+            return json({ error: '备份格式不正确，未恢复。' }, 400);
+          }
+          return json(await bookBackup.restore(input, request.signal));
+        }
+        return json({ error: '不支持此请求方式。' }, 405);
+      } catch (error) {
+        if (error.status) return json({ error: error.message }, error.status);
+        if (error.code === 'ENOENT' && backupBookId)
+          return json({ error: '本书或其附件缺失，未下载不完整备份。' }, 404);
+        return json(
+          { error: backupBookId ? '本书备份未完成，请核对历史对话及附件。' : '恢复未完成，未覆盖原书。' },
+          409,
+        );
+      }
+    }
     const visualBook = /^\/api\/novels\/(b-[a-f0-9]{32})\/character-visuals$/.exec(url.pathname)?.[1];
     if (visualBook) {
       const comfy = host.comfy;
@@ -331,11 +389,16 @@ export async function startNovelWeb(
         if (preview) {
           const [, bookId, digest] = preview;
           const asset = makeDocumentService(app.storage.fs, app.storage.db, bookId).run({
-            kind: 'illustrations', action: 'read', imagePath: 'illustrations/' + digest + '.json',
+            kind: 'illustrations',
+            action: 'read',
+            imagePath: 'illustrations/' + digest + '.json',
           });
           return new Response(Buffer.from(asset.data.split(',')[1], 'base64'), {
-            headers: { 'content-type': 'image/webp', 'cache-control': 'private, no-store',
-              'x-content-type-options': 'nosniff' },
+            headers: {
+              'content-type': 'image/webp',
+              'cache-control': 'private, no-store',
+              'x-content-type-options': 'nosniff',
+            },
           });
         }
         const service = comfy.characterBook(gallery);
@@ -346,7 +409,8 @@ export async function startNovelWeb(
           return json({ ...page, images: comfy.unbatched(gallery, page.images) });
         }
         const position = cursor === undefined ? Number.MAX_SAFE_INTEGER : Number(cursor);
-        if (!Number.isSafeInteger(position) || position < 1) return json({ error: '图集分页位置无效。' }, 400);
+        if (!Number.isSafeInteger(position) || position < 1)
+          return json({ error: '图集分页位置无效。' }, 400);
         service.run({ kind: 'identity' });
         return json(comfy.gallery(gallery, position, type === 'characters'));
       } catch (error) {
@@ -569,7 +633,9 @@ export async function startNovelWeb(
         file = join(base, 'assets', path.slice('/novel-assets/'.length));
       else if (/^\/native-shell\/(conversation|sidebar|layout|settings)\.js$/.test(path))
         file = join(base, path.slice(1));
-      else if (/^\/worker\/shared\/(writing-context|writing-prompts|illustrations)\.mjs$/.test(path))
+      else if (
+        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(path)
+      )
         file = join(base, path.slice(1));
       else if (
         (staging || production || anonymous || shared) &&

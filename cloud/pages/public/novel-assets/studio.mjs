@@ -1,6 +1,7 @@
 import { IMPORT_LIMIT, makeBookBundle, writingPrompt } from './bundle.mjs';
 import { makeWorkspaceClient } from './workspace.mjs';
 import { BACKUP_FORMAT, BACKUP_JSON_LIMIT, restoreBackup } from './backup.mjs';
+import { PORTABLE_BOOK_FORMAT, PORTABLE_BOOK_LIMIT } from '../../../worker/shared/portable-book.mjs';
 import { conversationTitle } from './conversation-title.mjs';
 import { bookManagement } from './book-management.mjs';
 
@@ -379,27 +380,18 @@ export function mountLibrary(
     if (busy) return;
     controller = new AbortController();
     setBusy(true, true);
-    status('正在读取本书最新文件；请先停止本书生成或其他设备编辑。备份不含 DSH 对话与全局配置。');
+    status('正在打包本书正文、版本、对话与附件…');
     try {
-      const snapshot = await client.backup(book.id, {
-        signal: controller.signal,
-        onProgress: ({ phase, done, total }) =>
-          status(
-            `${phase === 'read' ? '读取' : '复核'}备份 ${done} / ${total}；请勿同时编辑本书，可随时停止。`,
-          ),
-      });
-      const blob = new Blob([JSON.stringify(snapshot)], { type: 'application/json' });
+      const blob = await client.portableBackup(book.id, { signal: controller.signal });
       const url = URL.createObjectURL(blob),
         link = document.createElement('a');
       link.href = url;
-      link.download = `${String(snapshot.title || '小说')
+      link.download = `${String(decorateBook(book).title || '小说')
         .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
         .slice(0, 80)}-本书备份.json`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
-      status(
-        `已将 ${snapshot.files.length} 个最新文件交给浏览器下载。此为非原子校验备份，不含 DSH 对话或全局凭证；请妥善保管。`,
-      );
+      status('本书备份已交给浏览器下载。文件含正文、版本、对话和附件，请妥善保管。');
     } catch (error) {
       status(
         error.name === 'AbortError' ? '备份已停止，未修改云端文件，也未下载不完整档案。' : error.message,
@@ -427,11 +419,14 @@ export function mountLibrary(
     let imported = null;
     try {
       if (created) status('正在创建小说…');
-      const result = await (created ? client.create : client.import)(bundle, {
-        signal: controller.signal,
-        onProgress: ({ done, total }) =>
-          status(`正在上传并校验 ${done} / ${total} 个文件，可随时停止；原项目不会改动。`),
-      });
+      if (bundle.portableFile) status('正在核验文件、恢复本书与对话…');
+      const result = bundle.portableFile
+        ? await client.restorePortableBackup(bundle.portableFile, { signal: controller.signal })
+        : await (created ? client.create : client.import)(bundle, {
+            signal: controller.signal,
+            onProgress: ({ done, total }) =>
+              status(`正在上传并校验 ${done} / ${total} 个文件，可随时停止；原项目不会改动。`),
+          });
       imported = result.book;
       pending = null;
       $('import-preview').hidden = true;
@@ -442,9 +437,11 @@ export function mountLibrary(
             ? bundle.backup
               ? '这份备份已恢复过，未覆盖副本中的新改动。'
               : '这份内容已经导入，未覆盖已有小说。'
-            : bundle.backup
-              ? '已逐文件校验并恢复为独立副本，原书未覆盖。DSH 对话和全局配置不在此备份范围内。'
-              : '已导入并逐文件校验；旧对话、快照与修改记录可在书内“设定 → 导入记录”阅读。',
+            : bundle.portableFile
+              ? '本书、版本、对话与附件已恢复为独立副本。'
+              : bundle.backup
+                ? '已逐文件校验并恢复为独立副本，原书未覆盖。DSH 对话和全局配置不在此备份范围内。'
+                : '已导入并逐文件校验；旧对话、快照与修改记录可在书内“设定 → 导入记录”阅读。',
       );
       if (!created) {
         try {
@@ -548,19 +545,34 @@ export function mountLibrary(
       } catch {
         throw new Error('文件不是有效 JSON。');
       }
-      const isBackup = data?.format === BACKUP_FORMAT;
+      const portable = data?.format === PORTABLE_BOOK_FORMAT;
+      const isBackup = portable || data?.format === BACKUP_FORMAT;
       if (!isBackup && file.size > IMPORT_LIMIT)
         throw new Error('旧项目超过本轮 32 MiB 导入上限，原文件未改动。');
-      pending = isBackup ? await restoreBackup(data) : await makeBookBundle(data);
+      if (portable) {
+        if (
+          file.size > PORTABLE_BOOK_LIMIT ||
+          !Array.isArray(data.files) ||
+          !Array.isArray(data.sessions) ||
+          !Array.isArray(data.images) ||
+          typeof data.title !== 'string'
+        )
+          throw new Error('便携备份格式不正确或超过 32 MiB 恢复上限。');
+        pending = { portableFile: file, backup: true, manifest: { title: data.title } };
+      } else pending = isBackup ? await restoreBackup(data) : await makeBookBundle(data);
       $('preview-heading').textContent = isBackup ? '恢复预览' : '导入预览';
       $('upload').textContent = isBackup ? '恢复为副本' : '确认导入';
       $('preview-title').textContent = pending.manifest.title;
-      $('preview-counts').textContent = isBackup
-        ? `${pending.files.length} 个文件 · ${(pending.totalBytes / 1024).toFixed(1)} KiB；原书保留`
-        : counts(pending.manifest);
-      $('preview-warning').textContent = isBackup
-        ? '恢复到独立小说目录，不覆盖原书。正文与资料逐字节校验；原 book.json 更换为副本收据，正文中的旧绝对路径不会自动改写。此备份不含 DSH 原生对话和全局配置。'
-        : '章节正文单独保存；旧聊天、快照和历史完整保留在迁移归档中。凭证字段不会上传；原 JSON 请在本机保留备份。迁移不调用 AI、不重生成正文。';
+      $('preview-counts').textContent = portable
+        ? `${data.files.length} 个文件 · ${data.sessions.length} 段对话 · ${data.images.length} 个附件`
+        : isBackup
+          ? `${pending.files.length} 个文件 · ${(pending.totalBytes / 1024).toFixed(1)} KiB；原书保留`
+          : counts(pending.manifest);
+      $('preview-warning').textContent = portable
+        ? '恢复到独立副本，原书保留。确认后校验所有文件和对话，再写入本空间。'
+        : isBackup
+          ? '恢复到独立小说目录，不覆盖原书。正文与资料逐字节校验；原 book.json 更换为副本收据，正文中的旧绝对路径不会自动改写。此备份不含 DSH 原生对话和全局配置。'
+          : '章节正文单独保存；旧聊天、快照和历史完整保留在迁移归档中。凭证字段不会上传；原 JSON 请在本机保留备份。迁移不调用 AI、不重生成正文。';
       $('import-preview').hidden = false;
       status('检查完成，确认后才上传。');
     } catch (error) {

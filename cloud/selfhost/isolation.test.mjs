@@ -123,6 +123,32 @@ try {
     payload: { args: { request: { cwd: '/etc' } } },
   });
   assert.equal(outside.result.ok, false);
+  const backupRoute = path + '/portable-backup';
+  const deniedBackup = await fetch(app.origin + backupRoute, {
+    headers: { origin: app.origin, cookie: [...jars[1]].map(([k, v]) => k + '=' + v).join('; ') },
+  });
+  assert([404, 409].includes(deniedBackup.status), 'B can export A book: ' + deniedBackup.status);
+  await deniedBackup.arrayBuffer();
+  const portable = await call(0, backupRoute);
+  assert.equal(portable.sessions.length, 1);
+  assert.equal(
+    portable.files.some((file) => file.path === uploaded.imagePath),
+    true,
+  );
+  assert.equal(JSON.stringify(portable).includes('fixture-only-no-model-requests'), false);
+  const imported = await call(1, '/api/novel-portable-restore', portable);
+  assert.notEqual(imported.book.id, bundle.manifest.id);
+  const restored = await call(
+    1,
+    '/api/novels/' +
+      imported.book.id +
+      '/illustrations?action=read&imagePath=' +
+      encodeURIComponent(uploaded.imagePath),
+  );
+  assert.deepEqual(restored, illustration);
+  assert.equal((await call(1, '/api/novels')).books[0].id, imported.book.id);
+  assert.equal((await call(0, '/api/novels')).books[0].id, bundle.manifest.id);
+  report.portableBackupRespectsVisitorSpace = true;
   report.idleEvictionAndHostBoundary = true;
   report.isolatedCredentialsAndSessions = true;
   report.independentBooks = true;

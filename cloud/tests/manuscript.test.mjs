@@ -13,6 +13,8 @@ import { writingPrompt } from '../pages/public/novel-assets/bundle.mjs';
 import { DOCUMENT_LIMIT, PART_LIMIT } from '../worker/document-storage.mjs';
 import { makeBackup, restoreBackup } from '../pages/public/novel-assets/backup.mjs';
 import { installProposalTools } from '../worker/proposal-tools.mjs';
+import { nativeRevisionRound } from '../worker/novel-tools.mjs';
+import { turnRevisionResult } from '../pages/public/novel-assets/proposal-tool-view.mjs';
 import { imageAsset, illustrationEntries } from '../worker/shared/illustrations.mjs';
 import {
   editorText,
@@ -49,10 +51,10 @@ function fixture(options = {}) {
     lstatSync(path) {
       return this.statSync(path);
     },
-    readFileSync(path) {
+    readFileSync(path, encoding) {
       const value = rows.get(path);
       if (!value) missing();
-      return value.bytes;
+      return encoding === 'utf8' ? new TextDecoder().decode(value.bytes) : value.bytes;
     },
     writeFileSync(path, value) {
       if (path === failPath) throw new Error('storage full');
@@ -112,6 +114,29 @@ function fixture(options = {}) {
 function create(f, path = 'chapters/1.md', text = '\ufeff雨夜。\r\n钟声。🌧️') {
   return f.run({ kind: 'save', path, text, expectedHash: null });
 }
+test('reading position follows the book without changing the manuscript or exposing metadata as a document', () => {
+  const f = fixture();
+  const chapter = create(f);
+  assert.equal(f.run({ kind: 'list' }).readingPosition, undefined);
+  const reading = { path: chapter.path, position: { caret: 7, scrollTop: 30, anchor: 4 } };
+  assert.deepEqual(f.run({ kind: 'readingPosition', ...reading }), reading);
+  const list = f.run({ kind: 'list' });
+  assert.deepEqual(list.readingPosition, reading);
+  assert.deepEqual(
+    list.documents.map(({ path }) => path),
+    [chapter.path],
+  );
+  assert.equal(f.run({ kind: 'read', path: chapter.path }).hash, chapter.hash);
+  assert.throws(
+    () => f.run({ kind: 'readingPosition', ...reading, path: 'chapters/../setting.md' }),
+    (error) => error.status === 400,
+  );
+  assert.throws(
+    () => f.run({ kind: 'readingPosition', ...reading, path: 'chapters/2.md' }),
+    (error) => error.status === 404,
+  );
+  assert.deepEqual(f.run({ kind: 'list' }).readingPosition, reading);
+});
 test('book illustrations upload idempotently; assistant placement uses CAS, history and original transaction', () => {
   const f = fixture();
   const content = JSON.stringify(
@@ -512,6 +537,180 @@ test('explicit native planning changes clear/delete with both-version CAS, origi
   assert.throws(() => ordinary.run({ kind: 'agentOutline', action: 'inspect' }), { status: 403 });
 });
 
+test('assistant revision round groups saved prose and planning, compares immutable snapshots, and reverts atomically', () => {
+  const f = fixture();
+  const key = 'a'.repeat(64),
+    path = 'chapters/1.md';
+  const original = create(f, path, '# 原题\n\n原稿。');
+  const outline = create(f, 'outline.json', '[{"chapter":1,"title":"原纲"}]');
+  const ai = makeDocumentService(f.fs, f.fs.db, id, {
+    proposalActor: { sessionId: 'native-author' },
+    revisionRound: key,
+  });
+  const task = ai.run({
+    kind: 'agentPrepare',
+    request: { instruction: '重写第一章', path },
+    requestKey: 'round-prose',
+  });
+  const submitted = ai.run({
+    kind: 'agentProposal',
+    action: 'submit',
+    id: task.proposalId,
+    expectedHash: task.expectedHash,
+    content: '# 更新题\n\n新的正文从钟声响起。',
+    complete: true,
+  });
+  assert.equal(submitted.published, true);
+  assert.deepEqual(submitted.revisionRound, { bookId: id, id: key, count: 1 });
+  const next = ai.run({
+    kind: 'agentOutline',
+    action: 'apply',
+    expected_outline_hash: outline.hash,
+    expected_direction_hash: null,
+    clear: true,
+    story_plan: '全新故事方向',
+    reason: '改规划',
+  });
+  assert.equal(next.revisionRound.count, 3);
+  const inspect = (args = {}) => f.run({ kind: 'revisionRound', id: key, ...args });
+  const receipt = inspect();
+  assert.deepEqual(
+    receipt.changes.map(({ path }) => path),
+    [path, 'outline.json', 'notes/story-plan.md'],
+  );
+  assert.equal(inspect({ path }).beforeText, original.text);
+  assert.match(inspect({ path }).afterText, /钟声响起/);
+  assert.equal(inspect({ path: 'notes/story-plan.md' }).beforeText, null);
+  f.setFailure(root + '/notes/story-plan.md');
+  assert.throws(() => inspect({ action: 'revert' }), /storage full/);
+  assert.deepEqual(inspect(), receipt);
+  assert.match(f.run({ kind: 'read', path }).text, /钟声响起/);
+  f.setFailure(null);
+  assert.equal(inspect({ action: 'revert' }).status, 'reverted');
+  assert.equal(f.run({ kind: 'read', path }).hash, original.hash);
+  assert.equal(f.run({ kind: 'read', path: 'outline.json' }).hash, outline.hash);
+  assert.throws(() => f.run({ kind: 'read', path: 'notes/story-plan.md' }), { status: 404 });
+  assert.equal(inspect({ action: 'revert' }).status, 'reverted');
+  assert.match(inspect({ path }).afterText, /钟声响起/);
+});
+
+test('assistant revision round preserves later and interleaved author edits without partially reverting', () => {
+  const f = fixture();
+  const key = 'b'.repeat(64),
+    path = 'chapters/1.md';
+  const original = create(f, path, '作者首稿');
+  const authorSave = (path, text, expectedHash) => f.run({ kind: 'save', path, text, expectedHash });
+  const ai = makeDocumentService(f.fs, f.fs.db, id, { revisionRound: key });
+  const save = (path, text, expectedHash) => ai.run({ kind: 'save', path, text, expectedHash });
+  const first = save(path, '助手第一遍', original.hash);
+  const other = save('notes/story-plan.md', '助手方向', null);
+  const author = authorSave(path, '作者中途修改', first.hash);
+  const last = save(path, '助手合并后的稿子', author.hash);
+  const later = authorSave('notes/story-plan.md', '作者后来又改过方向', other.hash);
+  const undo = () => f.run({ kind: 'revisionRound', id: key, action: 'revert' });
+  assert.throws(
+    undo,
+    (error) => error.status === 409 && error.extra.conflicts.join(',') === path + ',notes/story-plan.md',
+  );
+  assert.equal(f.run({ kind: 'read', path }).hash, last.hash);
+  assert.equal(f.run({ kind: 'read', path: 'notes/story-plan.md' }).hash, later.hash);
+});
+
+test('assistant revision identity follows the native turn boundary and scopes the chat receipt to the current book', () => {
+  const event = { type: 'turn/start', seq: 8, time: 500 };
+  const agent = {
+    id: 'session-fixture',
+    session: { eventAt: (seq) => (seq === event.seq ? event : undefined) },
+    ctx: {
+      get: (key) =>
+        key === 'sessionProjections'
+          ? { stateOf: () => ({ openTurnStartSeq: event.seq, lastTurn: 2 }) }
+          : undefined,
+    },
+  };
+  const key = nativeRevisionRound({ agent });
+  assert.match(key, /^[a-f0-9]{64}$/);
+  const f = fixture({ revisionRound: key });
+  const written = create(f, 'chapters/1.md', '原生编辑已保存。');
+  const lookup = 'native:' + JSON.stringify([agent.id, 2, event.seq, event.time]);
+  assert.equal(f.run({ kind: 'revisionRound', id: lookup }).id, key);
+  const calls = [
+    {
+      root: {
+        kind: 'tool-result',
+        name: 'bash',
+        content: [],
+        subCalls: [
+          {
+            kind: 'tool-result',
+            name: 'novel_proposal_submit',
+            content: [{ type: 'text', text: JSON.stringify({ revisionRound: written.revisionRound }) }],
+          },
+        ],
+      },
+    },
+  ];
+  assert.deepEqual(turnRevisionResult(calls, root), { nativeWrite: true, latest: written.revisionRound });
+  assert.deepEqual(turnRevisionResult(calls, '/workspace/novels/b-' + 'b'.repeat(32)), {
+    nativeWrite: true,
+    latest: null,
+  });
+  event.time++;
+  assert.notEqual(
+    nativeRevisionRound({ agent }),
+    key,
+    'A cleared and recreated turn cannot reuse the old receipt.',
+  );
+});
+
+test('assistant revision round gateway preserves native lookup queries and serves only authorized book owners', async () => {
+  const key = 'native:' + JSON.stringify(['session-example', 4, 32, 600]);
+  const url = 'https://novel.example/api/novels/' + id + '/revision-round';
+  const calls = [];
+  const env = {
+    DSH_EDGE_INSTANCE: {
+      getByName(name) {
+        assert.equal(name, 'owner');
+        return {
+          async fetch(request) {
+            const target = new URL(request.url);
+            calls.push({
+              path: target.pathname,
+              method: request.method,
+              id: target.searchParams.get('id'),
+              body: request.method === 'POST' ? await request.json() : null,
+            });
+            return Response.json({ ok: true });
+          },
+        };
+      },
+    },
+  };
+  const native = (authenticated) => ({ fetch: () => Response.json({ authenticated }) });
+  assert.equal((await novelGateway(new Request(url), env, {}, native(false))).status, 401);
+  assert.equal(
+    (await novelGateway(new Request(url + '?id=' + encodeURIComponent(key)), env, {}, native(true))).status,
+    200,
+  );
+  const undo = { id: 'a'.repeat(64), action: 'revert' };
+  assert.equal(
+    (
+      await novelGateway(
+        new Request(url, { method: 'POST', body: JSON.stringify(undo) }),
+        env,
+        {},
+        native(true),
+      )
+    ).status,
+    200,
+  );
+  const path = '/__novel_editor/' + id + '/revisionRound';
+  assert.deepEqual(calls, [
+    { path, method: 'GET', id: key, body: null },
+    { path, method: 'POST', id: null, body: undo },
+  ]);
+});
+
 test('final chapter submission saves prose and two placed assets together, and rejects bad placements before writing', () => {
   const f = fixture({ proposalActor: { sessionId: 'native-author' } });
   const task = f.run({
@@ -856,6 +1055,127 @@ test('inspect reports editor character count and fresh CAS after native draft wr
   assert.equal(saved.characters, current.characters);
   assert.equal(f.run({ kind: 'read', path: body.path }).text, content);
   assert.equal(f.run({ kind: 'history', path: body.path, hash: body.hash }).text, body.text);
+});
+
+test('a fresh writing conversation takes exact, current excerpts from this book’s confirmed scope', () => {
+  const f = fixture({ proposalActor: { sessionId: 'archived-chat' } });
+  const earlier = create(
+    f,
+    'chapters/z.md',
+    '# 雨夜\n\n' + '与本次无关的段落。'.repeat(110) + '\n\n铜钥匙开始发烫。',
+  );
+  const previous = create(f, 'chapters/q.md', '# 开门\n\n她把门闩拔开。\n\n门后的钟停了。');
+  const current = create(f, 'chapters/k.md', '# 回声\n\n窗外有人敲了三下。');
+  const future = create(f, 'chapters/a.md', '# 将来\n\n不可提前使用的未来正文。');
+  const setting = create(f, 'setting.md', '铜钥匙每次开启钟楼都会升温。');
+  const direction = create(f, 'notes/story-plan.md', '全篇规划是去高塔归还钥匙。');
+  const rows = [earlier, previous, current, future].map(({ path }, i) => ({
+    chapter: i + 1,
+    chapterPath: path,
+    title: `第${i + 1}章`,
+    summary: '铜钥匙',
+    plotPoints: ['阻止钟响'],
+  }));
+  const outline = create(f, 'outline.json', JSON.stringify(rows));
+  create(f, 'memory.json', '[{"text":"旧会话的未采纳猜测"}]');
+  const old = f.run({
+    kind: 'agentPrepare',
+    request: { instruction: '旧聊天想试写另一条路线', path: current.path },
+    requestKey: 'old-chat-task',
+  });
+  f.run({ kind: 'save', path: old.draft, text: '旧候选里的未采纳路线。', expectedHash: old.expectedHash });
+  const fresh = makeDocumentService(f.fs, f.fs.db, id, { proposalActor: { sessionId: 'fresh-chat' } });
+  const task = fresh.run({
+    kind: 'agentPrepare',
+    request: { instruction: '围绕铜钥匙续写', path: current.path },
+    requestKey: 'fresh-task',
+  });
+  assert.equal(task.task.authorRequest, '围绕铜钥匙续写');
+  assert.deepEqual(task.task.chapterOutlineSource, { path: root + '/outline.json', hash: outline.hash });
+  assert.equal(task.task.chapterOutline.chapter, 3);
+  const sources = [current, setting, direction, previous, earlier];
+  assert.deepEqual(
+    task.task.references.map((ref) => ref.role),
+    ['current-prose', 'author-setting', 'story-direction', 'prior-prose', 'prior-prose'],
+  );
+  for (const [index, ref] of task.task.references.entries()) {
+    const source = sources[index];
+    assert.equal(ref.path, root + '/' + source.path);
+    assert.equal(ref.hash, source.hash);
+    assert.equal(ref.updatedAt, source.updatedAt);
+    assert.equal(ref.excerpt, source.text.slice(ref.start, ref.end));
+  }
+  assert.match(task.task.references.at(-1).excerpt, /铜钥匙开始发烫/);
+  assert.ok(task.task.references.reduce((sum, ref) => sum + ref.excerpt.length, 0) <= 3650);
+  assert.doesNotMatch(JSON.stringify(task.task), /不可提前使用|旧会话的未采纳猜测|旧候选里的未采纳路线/);
+  assert.throws(() => fresh.run({ kind: 'agentProposal', action: 'inspect', id: old.proposalId }), {
+    status: 403,
+  });
+  const revised = f.run({
+    kind: 'save',
+    path: setting.path,
+    text: '铜钥匙打开钟楼时只会降温。',
+    expectedHash: setting.hash,
+  });
+  const inspect = { kind: 'agentProposal', action: 'inspect', id: task.proposalId };
+  const updated = fresh.run(inspect).task.references.find((ref) => ref.role === 'author-setting');
+  assert.equal(updated.hash, revised.hash);
+  assert.equal(updated.excerpt, revised.text);
+  assert.equal(fresh.run({ ...inspect, versionOnly: true }).task.references, undefined);
+  const free = fresh.run({
+    kind: 'agentPrepare',
+    request: { instruction: '本次跳过规划，沿原文写', path: current.path, without_outline: true },
+    requestKey: 'free-task',
+  });
+  assert.equal(free.task.chapterOutline, undefined);
+  assert.equal(
+    free.task.references.some((ref) => ref.role === 'story-direction'),
+    false,
+  );
+  assert.equal(
+    free.task.references.some((ref) => ref.role === 'prior-prose'),
+    true,
+  );
+});
+
+test('plain author requests get the last-read clue before preparing a write when the chapter is implicit', () => {
+  const f = fixture({ proposalActor: { sessionId: 'native-author' } });
+  const first = create(f, 'chapters/first.md', '# 开端\n\n钟敲了两下。');
+  const recent = create(f, 'chapters/recent.md', '# 门后\n\n她扼住了绳结。');
+  const rows = [first, recent].map(({ path }, index) => ({
+    chapter: index + 1,
+    chapterPath: path,
+    summary: '她在找来时的路',
+    plotPoints: ['解开绳结'],
+  }));
+  create(f, 'outline.json', JSON.stringify(rows));
+  f.run({ kind: 'readingPosition', path: recent.path, position: null });
+  const before = f.run({ kind: 'list' });
+  const prepare = (request, requestKey) => f.run({ kind: 'agentPrepare', request, requestKey });
+  const hint = prepare({ instruction: '接着写这一章' }, 'reading-hint');
+  assert.deepEqual(hint, {
+    version: 1,
+    bookId: id,
+    authorRequest: '接着写这一章',
+    targetRequired: true,
+    readingHint: {
+      role: 'book-last-reading-position',
+      path: root + '/' + recent.path,
+      title: '门后',
+      chapter: 2,
+    },
+  });
+  assert.deepEqual(f.run({ kind: 'list' }), before);
+  const explicit = prepare({ instruction: '修改第一章', chapter: 1 }, 'explicit-chapter');
+  assert.equal(explicit.target, first.path);
+  const scoped = prepare(
+    { instruction: hint.authorRequest, path: hint.readingHint.path },
+    'selected-chapter',
+  );
+  assert.equal(scoped.target, recent.path);
+  const newTrial = prepare({ instruction: '独立试写', without_outline: true }, 'standalone-free');
+  assert.equal(newTrial.createdChapter, true);
+  assert.notEqual(newTrial.target, recent.path);
 });
 
 test('explicit append refuses a whole-chapter duplicate and repairs the same task with precise guidance', () => {

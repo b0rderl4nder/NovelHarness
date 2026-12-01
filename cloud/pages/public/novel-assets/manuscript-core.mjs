@@ -9,10 +9,11 @@ export function makeDocumentClient(id, fetcher = fetch) {
   if (!/^b-[a-f0-9]{32}$/.test(id)) throw new Error('小说标识无效。');
   async function request(url, route, data, query) {
     const response = await fetcher(url, {
-      method: data ? (route === 'document' ? 'PUT' : 'POST') : 'GET',
+      method: data ? (['document', 'reading-position'].includes(route) ? 'PUT' : 'POST') : 'GET',
       credentials: 'same-origin',
       redirect: 'error',
       signal: AbortSignal.timeout(20000),
+      ...(route === 'reading-position' ? { keepalive: true } : {}),
       headers: data ? { 'content-type': 'application/json' } : {},
       ...(data ? { body: JSON.stringify(data) } : {}),
     });
@@ -20,7 +21,9 @@ export function makeDocumentClient(id, fetcher = fetch) {
     try {
       result = await response.json();
     } catch {
-      throw new Error('书稿服务未返回有效结果。你的本地修改仍保留。');
+      const error = new Error('书稿服务未返回有效结果。你的本地修改仍保留。');
+      error.status = response.status;
+      throw error;
     }
     if (!response.ok) {
       const error = new Error(result.error || '书稿操作未完成。');
@@ -30,10 +33,11 @@ export function makeDocumentClient(id, fetcher = fetch) {
       const retryAfter = Number(response.headers.get('retry-after'));
       error.retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
       error.current = result.current;
+      error.conflicts = result.conflicts;
       error.path = result.current?.path ?? data?.path ?? query.path;
       throw error;
     }
-    if (data) wakeBookChanges(client);
+    if (data && route !== 'reading-position') wakeBookChanges(client);
     return result;
   }
   const client = (route, data, query = {}) => {
@@ -43,6 +47,7 @@ export function makeDocumentClient(id, fetcher = fetch) {
     // device may have saved since that poll began (A → B → A ownership).
     return request(url, route, data, query);
   };
+  client.bookId = id;
   return client;
 }
 export function changedLines(before, after) {

@@ -1,4 +1,4 @@
-import { installNovelTools } from './novel-tools.mjs';
+import { installNovelTools, nativeRevisionRound } from './novel-tools.mjs';
 import { nativeWorkspace, nativeBookTitle } from './native-workspace.mjs';
 import { makeDocumentService } from './novel-documents.mjs';
 
@@ -9,14 +9,14 @@ export function installProposalTools(instance) {
     const execute = async (action, args, exec) => {
       const keys =
         action === 'inspect'
-          ? ['proposal_id']
+          ? ['proposal_id', 'version_only']
           : ['proposal_id', 'expected_hash', 'content', 'complete', 'content_scope', 'illustrations'];
       if (
         !args ||
         typeof args !== 'object' ||
         Array.isArray(args) ||
         (action === 'inspect'
-          ? Object.keys(args).length !== 1
+          ? args.version_only !== undefined && typeof args.version_only !== 'boolean'
           : !['proposal_id', 'expected_hash', 'content'].every((key) => Object.hasOwn(args, key))) ||
         Object.keys(args).some((key) => !keys.includes(key)) ||
         !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(args.proposal_id ?? '') ||
@@ -32,10 +32,12 @@ export function installProposalTools(instance) {
       assertScope(exec);
       const value = makeDocumentService(fs, db, root.slice('/workspace/novels/'.length), {
         proposalActor: { sessionId: agent.id },
+        revisionRound: nativeRevisionRound(exec),
       }).run({
         kind: 'agentProposal',
         action,
         id: args.proposal_id,
+        versionOnly: args.version_only,
         expectedHash: args.expected_hash,
         content: args.content,
         complete: args.complete,
@@ -89,7 +91,9 @@ export function installProposalTools(instance) {
           const relativePath = (path) =>
             typeof path === 'string' && path.startsWith(root + '/') ? path.slice(root.length + 1) : path;
           return JSON.stringify(
-            makeDocumentService(fs, db, root.slice('/workspace/novels/'.length)).run({
+            makeDocumentService(fs, db, root.slice('/workspace/novels/'.length), {
+              revisionRound: nativeRevisionRound(exec),
+            }).run({
               kind: 'illustrations',
               action: args.action,
               path: relativePath(args.path),
@@ -105,7 +109,7 @@ export function installProposalTools(instance) {
       {
         name: 'novel_proposal_prepare',
         description:
-          '作者要求写作、修改或规划时，创建可保存的本书任务；讨论不创建任务。正文省略 mode，path 或 chapter 指定目标；outline 规划，canon 整理资料。返回 task 含冻结模板、资料路径、范围和版本；生成前读取并应用 task.template 正文，不只读取保存参数，没有额外执行提示词。对话已提供 proposal_id 时用 inspect 读取原任务，不重复创建。新章缺章纲会返回 prerequisite 和 continuation；完成前置任务后以 continuation.arguments 继续原请求。工具权限不因写作意图变化。',
+          '按作者要求准备本书写作任务；只讨论时无需创建。正文可省 mode，path 或 chapter 指定目标；outline 规划，canon 整理资料。若返回 targetRequired，readingHint 是本书上次阅读章节，仅为线索；根据作者原话确定章后显式传入 path 或 chapter。生成前应用 task.template，参考 task.references 的版本化摘录，按需读取全文。已有 proposal_id 时用 inspect。缺章纲时完成 prerequisite，再按 continuation.arguments 继续原请求。',
         parameters: {
           type: 'object',
           properties: {
@@ -155,11 +159,12 @@ export function installProposalTools(instance) {
           const value = makeDocumentService(fs, db, root.slice('/workspace/novels/'.length), {
             bookTitle,
             proposalActor: { sessionId: agent.id },
+            revisionRound: nativeRevisionRound(exec),
           }).run({ kind: 'agentPrepare', request: args, requestKey: exec.callId });
           return JSON.stringify({
             ...value,
-            target: root + '/' + value.target,
-            draft: root + '/' + value.draft,
+            ...(value.target ? { target: root + '/' + value.target } : {}),
+            ...(value.draft ? { draft: root + '/' + value.draft } : {}),
           });
         },
       },
@@ -214,6 +219,7 @@ export function installProposalTools(instance) {
           return JSON.stringify(
             makeDocumentService(fs, db, root.slice('/workspace/novels/'.length), {
               proposalActor: { sessionId: agent.id },
+              revisionRound: nativeRevisionRound(exec),
             }).run({ ...args, kind: 'agentOutline' }),
           );
         },
@@ -221,10 +227,13 @@ export function installProposalTools(instance) {
       {
         name: 'novel_proposal_inspect',
         description:
-          '读取本书、本发起对话的任务、冻结模板、资料目录、最新 expectedHash 及 characters（编辑器去空白字数），不返回整部正文。write/edit 草稿后用它取新 hash 和字数，无需 shell 计数。task.materials 中 author-setting 是作者设定，planned-chapters 是未来规划，retrieval-notes 只是检索线索；canon 中 trust=manual/confirmed 或 confirmed=true 且 trust!=auto 才是人工确认，其余不冒充定稿。正文按 outline.json 的 chapterPath 关联，不从文件名猜章序。task.template 是本次唯一任务模板。原文用原生 read 读取，分片按 parts 顺序。已处理任务只读。',
+          '读取本书当前对话的任务及最新书稿资料。task.references 带路径、版本和原文摘录；current-prose、prior-prose 是已有正文，story-direction 和章纲是规划。task.materials 中 retrieval-notes 只是检索线索；canon 中 trust=manual/confirmed 或 confirmed=true 且 trust!=auto 才是人工确认。用原生 read 查全文，分片按 parts 顺序。write/edit 草稿后用 version_only=true 取新 expectedHash 和 characters（去空白字数）。已处理任务只读。',
         parameters: {
           type: 'object',
-          properties: { proposal_id: id },
+          properties: {
+            proposal_id: id,
+            version_only: { type: 'boolean', description: '仅核对版本和字数时跳过连续性摘录。' },
+          },
           required: ['proposal_id'],
           additionalProperties: false,
         },

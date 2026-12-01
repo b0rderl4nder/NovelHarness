@@ -3,6 +3,8 @@ import { openTaskProposal } from './proposal-navigation.mjs';
 import { openIllustrationLightbox } from './illustration-editor.mjs';
 import { illustrationPath } from '../../../worker/shared/illustrations.mjs';
 import { characterSheetKey, characterSheets, createCharacterSheetReview } from './character-sheet-review.mjs';
+import { createRevisionRound } from './revision-round.mjs';
+import { makeDocumentClient } from './manuscript-core.mjs';
 
 const activeImageStatuses = ['queued', 'generating', 'retrying'];
 const imageJobMessages = {
@@ -108,7 +110,38 @@ export function turnImageResults(calls, cwd) {
   return { images: [...images.values()], sheets: [...sheets.values()], jobs: [...jobs.values()] };
 }
 
+const revisionToolNames = new Set([
+  'novel_illustration',
+  'novel_outline_update',
+  'novel_proposal_prepare',
+  'novel_proposal_submit',
+  'novel_run_next',
+  'novel_run_submit',
+]);
+export function turnRevisionResult(calls, cwd) {
+  let latest = null;
+  let nativeWrite = false;
+  function visit(block) {
+    if (revisionToolNames.has(block.name) && block.kind === 'tool-result' && !block.isError) {
+      const revision = proposalToolModel(block.name, block).result?.revisionRound;
+      if (
+        /^[a-f0-9]{64}$/.test(revision?.id ?? '') &&
+        /^b-[a-f0-9]{32}$/.test(revision.bookId) &&
+        cwd?.replace(/\/$/, '') === '/workspace/novels/' + revision.bookId &&
+        Number.isSafeInteger(revision.count) &&
+        revision.count > (latest?.count ?? 0)
+      )
+        latest = revision;
+    }
+    if (block.kind === 'tool-result' && ['write', 'edit', 'bash'].includes(block.name)) nativeWrite = true;
+    for (const child of block.subCalls ?? []) visit(child);
+  }
+  for (const call of calls) if (call.root) visit(call.root);
+  return { latest, nativeWrite };
+}
+
 export function installProposalToolViews(ctx, React) {
+  const RevisionRound = createRevisionRound(React);
   const h = React.createElement,
     ProseEditor = createProseEditor(React);
   function GeneratedImage({ bookId, imagePath, label, wide = false }) {
@@ -126,7 +159,8 @@ export function installProposalToolViews(ctx, React) {
         'button',
         {
           type: 'button',
-          className: 'novel-generated-image-trigger' + (dimensions.width ? '' : ' novel-generated-image-pending'),
+          className:
+            'novel-generated-image-trigger' + (dimensions.width ? '' : ' novel-generated-image-pending'),
           'aria-label': '放大插图：' + caption,
           disabled: !dimensions.width,
           onClick: (event) => {
@@ -146,7 +180,11 @@ export function installProposalToolViews(ctx, React) {
           onError: () => setState({ src, error: true }),
         }),
       ),
-      h('figcaption', null, caption + (dimensions.width ? ' · ' + dimensions.width + ' × ' + dimensions.height : '')),
+      h(
+        'figcaption',
+        null,
+        caption + (dimensions.width ? ' · ' + dimensions.width + ' × ' + dimensions.height : ''),
+      ),
     );
   }
   const CharacterSheetReview = createCharacterSheetReview(React, GeneratedImage);
@@ -187,14 +225,23 @@ export function installProposalToolViews(ctx, React) {
         waiting: '等待 ComfyUI 返回成图',
         generating: '正在生成插图',
         saving: '正在存入本书图集',
-      }[state?.stage] ?? fallback ?? '正在准备插图';
+      }[state?.stage] ??
+      fallback ??
+      '正在准备插图';
     return h(
       React.Fragment,
       null,
       h(
         'p',
         { role: 'status' },
-        [caption, message, state?.candidateCount && `${state.candidatesFinished} / ${state.candidateCount} 张已画好`, state?.max && `${state.value} / ${state.max} 步`].filter(Boolean).join(' · '),
+        [
+          caption,
+          message,
+          state?.candidateCount && `${state.candidatesFinished} / ${state.candidateCount} 张已画好`,
+          state?.max && `${state.value} / ${state.max} 步`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
       ),
       state?.max ? h('progress', { max: state.max, value: state.value, 'aria-label': '当前采样进度' }) : null,
       state?.previewId && state.previewId !== previewError
@@ -312,13 +359,47 @@ export function installProposalToolViews(ctx, React) {
           : h('p', { role: 'status' }, imageJobMessages[current]),
     );
   }
-  function GeneratedImagesTail({ turn, chat }) {
+  function GeneratedImagesTail({ turn, chat, sessionId }) {
     const source = chat.getSnapshot().nodes.turnDataSource(turn.turn, 'tool-call');
     const calls = React.useSyncExternalStore(source.subscribe, source.getSnapshot);
     const { images, sheets, jobs } = turnImageResults(calls);
+    const cwd = ctx.sessions?.list?.getSnapshot()?.byId?.[sessionId]?.cwd;
+    const { latest, nativeWrite } = turnRevisionResult(calls, cwd);
+    const bookId = /^\/workspace\/novels\/(b-[a-f0-9]{32})\/?$/.exec(cwd ?? '')?.[1];
+    const lookup =
+      bookId && nativeWrite && turn.end && turn.start
+        ? 'native:' + JSON.stringify([sessionId, turn.turn, turn.start.seq, turn.start.time])
+        : null;
+    const [nativeReceipt, setNativeReceipt] = React.useState(null);
+    React.useEffect(() => {
+      if (!lookup) return;
+      let active = true;
+      makeDocumentClient(bookId)('revision-round', null, { id: lookup })
+        .then((record) => {
+          if (active) setNativeReceipt({ lookup, ...record, count: record.changes.length });
+        })
+        .catch(() => {
+          // The native call may have written draft files or performed no book write.
+        });
+      return () => {
+        active = false;
+      };
+    }, [bookId, lookup]);
+    const revision = lookup && nativeReceipt?.lookup === lookup ? nativeReceipt : latest;
     return h(
       React.Fragment,
       null,
+      ...(revision
+        ? [
+            h(RevisionRound, {
+              key: revision.id,
+              id: revision.id,
+              bookId: revision.bookId,
+              count: revision.count,
+              initialRecord: revision.changes ? revision : null,
+            }),
+          ]
+        : []),
       ...sheets.map((sheet) =>
         h(CharacterSheetReview, { key: sheet.bookId + ':' + characterSheetKey(sheet.character), ...sheet }),
       ),
@@ -401,6 +482,7 @@ export function installProposalToolViews(ctx, React) {
           id: 'novel-generated-images',
           inject: (sessionId) => ({
             chat: ctx.uiConversation.binding(ctx.sessions.binding(sessionId)).target('chat'),
+            sessionId,
           }),
         },
         GeneratedImagesTail,

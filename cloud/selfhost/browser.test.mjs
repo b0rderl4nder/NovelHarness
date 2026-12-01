@@ -7,12 +7,35 @@ import { startAnonymousServer } from './server.mjs';
 import { makeBookBundle } from '../pages/public/novel-assets/bundle.mjs';
 import { verifyWritingUi } from './ui-scenario.mjs';
 import { verifySharedUi } from './shared-ui-scenario.mjs';
-import { clickSidebarEntry } from '../tests/editor-client.mjs';
+import {
+  clickSidebarEntry,
+  fillEditor,
+  openChapter,
+  selectEditor,
+  waitEditor,
+} from '../tests/editor-client.mjs';
+import { expect } from '@playwright/test';
 
 await mkdir('test-results', { recursive: true });
 let app, browser, failure;
 const identities = [],
   report = { passed: false, modelRequests: 0 };
+async function dismissNativeNotices(page) {
+  page.setDefaultTimeout(30000);
+  for (const name of ['继续', 'Continue', '稍后配置', 'Configure later'])
+    await page.addLocatorHandler(
+      page.getByRole('button', { name, exact: true }),
+      async () => page.getByRole('button', { name, exact: true }).click(),
+      { times: 1 },
+    );
+  await page.addLocatorHandler(
+    page.getByRole('button', { name: /我已知晓并继续|I understand/ }),
+    async () => {
+      await page.getByRole('checkbox').first().check();
+      await page.getByRole('button', { name: /我已知晓并继续|I understand/ }).click();
+    },
+  );
+}
 try {
   app = await startAnonymousServer({ port: 0 });
   browser = await chromium.launch({
@@ -153,20 +176,7 @@ try {
         if (['gzip', 'br'].includes(response.headers()['content-encoding'])) compressedModules++;
       }
     });
-    page.setDefaultTimeout(30000);
-    for (const name of ['继续', 'Continue', '稍后配置', 'Configure later'])
-      await page.addLocatorHandler(
-        page.getByRole('button', { name, exact: true }),
-        async () => page.getByRole('button', { name, exact: true }).click(),
-        { times: 1 },
-      );
-    await page.addLocatorHandler(
-      page.getByRole('button', { name: /我已知晓并继续|I understand/ }),
-      async () => {
-        await page.getByRole('checkbox').first().check();
-        await page.getByRole('button', { name: /我已知晓并继续|I understand/ }).click();
-      },
-    );
+    await dismissNativeNotices(page);
     let frames = 0;
     page.on('websocket', (ws) => ws.on('framereceived', () => frames++));
     await page.goto(app.origin + '/?view=library', { waitUntil: 'domcontentloaded' });
@@ -188,6 +198,78 @@ try {
           book: bundle.manifest,
           prose,
         });
+        await clickSidebarEntry(page, 'link', '小说库');
+        const open = (surface) =>
+          surface.locator('.book[data-book-id="' + bundle.manifest.id + '"] .open-book').click();
+        await open(page);
+        const editor = page.getByRole('textbox', { name: '书稿正文', exact: true });
+        const path = 'chapters/00002.md';
+        await openChapter(page, path);
+        const base = app.origin + '/api/novels/' + bundle.manifest.id + '/';
+        const latest = async () => {
+          const response = await a.request.get(base + 'document', { params: { path } });
+          try {
+            return await response.json();
+          } finally {
+            await response.dispose();
+          }
+        };
+        const saved = (await latest()).text;
+        await waitEditor(editor, saved);
+        const autosaved = saved + '\n\n他把最后一封信交给守夜人。';
+        await fillEditor(editor, autosaved);
+        await expect.poll(async () => (await latest()).text, { timeout: 10000 }).toBe(autosaved);
+        const caret = autosaved.indexOf('夜风', 420);
+        await selectEditor(editor, caret, caret);
+        await expect
+          .poll(
+            async () => {
+              const response = await a.request.get(base + 'documents');
+              try {
+                return (await response.json()).readingPosition?.position?.caret;
+              } finally {
+                await response.dispose();
+              }
+            },
+            { timeout: 10000 },
+          )
+          .toBe(caret);
+        const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
+        try {
+          await phone.addCookies(await a.cookies());
+          await phone.route('**/api/session/prompt', (route) => {
+            report.modelRequests++;
+            return route.abort();
+          });
+          const reader = await phone.newPage();
+          await dismissNativeNotices(reader);
+          await reader.goto(app.origin + '/?view=library', { waitUntil: 'domcontentloaded' });
+          await open(reader);
+          const remoteEditor = reader.getByRole('textbox', { name: '书稿正文', exact: true });
+          await waitEditor(remoteEditor, autosaved);
+          assert.equal(
+            await remoteEditor.evaluate(async (element) => {
+              const { EditorView } = await import('/novel-assets/editor-vendor.mjs');
+              return EditorView.findFromDOM(element).state.selection.main.head;
+            }),
+            caret,
+          );
+        } finally {
+          await phone.close();
+        }
+        const failBookRead = (route) => route.fulfill({ status: 503, json: { error: '测试主机离线' } });
+        await page.route(/\/api\/novels\/b-[a-f0-9]+\/documents?(?:\?|$)/, failBookRead);
+        const local = autosaved + '\n\n本机草稿等待恢复连接。';
+        await fillEditor(editor, local);
+        await expect(page.locator('.novel-ms-status')).toContainText('本机草稿已保留');
+        await clickSidebarEntry(page, 'link', '小说库');
+        await open(page);
+        await waitEditor(editor, local);
+        assert.equal((await latest()).text, autosaved);
+        await page.unroute(/\/api\/novels\/b-[a-f0-9]+\/documents?(?:\?|$)/, failBookRead);
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await expect.poll(async () => (await latest()).text, { timeout: 10000 }).toBe(local);
+        report.writingContinuity = { automaticSave: true, crossDeviceCaret: true, resumedLocalDraft: true };
       } catch (error) {
         // This browser contains synthetic fixtures only. Keep UI state, never
         // cookies, credentials, network headers or conversation contents.

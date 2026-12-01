@@ -1,4 +1,6 @@
 import { FORMAT, FILE_LIMIT, digest } from './bundle.mjs';
+import { validRelativePath } from '../../../worker/shared/portable-book.mjs';
+export { validRelativePath };
 
 export const BACKUP_FORMAT = 'novel-harness-workspace-backup-v1';
 export const BACKUP_LIMIT = 64 * 1024 * 1024;
@@ -7,14 +9,6 @@ export const TRANSFER_FILE_LIMIT = 1024 * 1024;
 export const BACKUP_FILE_COUNT = 2048;
 const encoder = new TextEncoder();
 
-export function validRelativePath(path) {
-  return (
-    typeof path === 'string' &&
-    path.length <= 2048 &&
-    !/[\\\u0000-\u001f\u007f]/.test(path) &&
-    path.split('/').every((part) => part && part !== '.' && part !== '..')
-  );
-}
 export function contentBytes(content) {
   if (typeof content === 'string') return encoder.encode(content);
   if (content instanceof Uint8Array) return content;

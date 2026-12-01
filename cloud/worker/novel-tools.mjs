@@ -1,6 +1,17 @@
 // Pinned dsh-edge 0.30.0 native Agent-scoped registry seam.
 // No Agent loop, provider, transcript store, tool restrictions or auth changes.
 import { novelRoot } from './novel-role.mjs';
+import { createHash } from 'node:crypto';
+
+export function nativeRevisionRound({ agent }) {
+  const turn = agent?.ctx?.get?.('sessionProjections')?.stateOf?.(agent.session, 'turnBoundary');
+  if (turn?.openTurnStartSeq == null) return undefined;
+  const start = agent.session.eventAt?.(turn.openTurnStartSeq);
+  if (start?.type !== 'turn/start') return undefined;
+  return createHash('sha256')
+    .update(JSON.stringify([agent.id, turn.lastTurn, start.seq, start.time]))
+    .digest('hex');
+}
 
 export function installNovelTools(host, definitionsForBook) {
   if (

@@ -5,6 +5,8 @@ import { illustrationPath } from '../../../worker/shared/illustrations.mjs';
 import { characterSheetKey, characterSheets, createCharacterSheetReview } from './character-sheet-review.mjs';
 import { createRevisionRound } from './revision-round.mjs';
 import { makeDocumentClient } from './manuscript-core.mjs';
+import { createPoseCard } from './pose-preview.mjs';
+import { POSE_FORMAT, validatePose } from '../../../worker/shared/pose-contract.mjs';
 
 const activeImageStatuses = ['queued', 'generating', 'retrying'];
 const imageJobMessages = {
@@ -140,8 +142,35 @@ export function turnRevisionResult(calls, cwd) {
   return { latest, nativeWrite };
 }
 
+export function turnPoseResult(calls, cwd) {
+  const book = /^\/workspace\/novels\/(b-[a-f0-9]{32})\/?$/.exec(cwd ?? '')?.[1];
+  if (!book) return null;
+  let latest = null;
+  function visit(block) {
+    if (block.name === 'novel_pose' && block.kind === 'tool-result' && !block.isError) {
+      const { result } = proposalToolModel(block.name, block);
+      if (
+        result?.format === POSE_FORMAT &&
+        result.status === 'pose-ready' &&
+        result.bookId === book &&
+        result.pose?.version === 1
+      ) {
+        try {
+          latest = { bookId: book, pose: validatePose(result.pose), revision: result.revision };
+        } catch {
+          /* A damaged historical tool result is not shown as an editable pose. */
+        }
+      }
+    }
+    for (const child of block.subCalls ?? []) visit(child);
+  }
+  for (const call of calls) if (call.root) visit(call.root);
+  return latest;
+}
+
 export function installProposalToolViews(ctx, React) {
   const RevisionRound = createRevisionRound(React);
+  const PoseCard = createPoseCard(React);
   const h = React.createElement,
     ProseEditor = createProseEditor(React);
   function GeneratedImage({ bookId, imagePath, label, wide = false }) {
@@ -365,6 +394,7 @@ export function installProposalToolViews(ctx, React) {
     const { images, sheets, jobs } = turnImageResults(calls);
     const cwd = ctx.sessions?.list?.getSnapshot()?.byId?.[sessionId]?.cwd;
     const { latest, nativeWrite } = turnRevisionResult(calls, cwd);
+    const pose = turnPoseResult(calls, cwd);
     const bookId = /^\/workspace\/novels\/(b-[a-f0-9]{32})\/?$/.exec(cwd ?? '')?.[1];
     const lookup =
       bookId && nativeWrite && turn.end && turn.start
@@ -400,6 +430,7 @@ export function installProposalToolViews(ctx, React) {
             }),
           ]
         : []),
+      ...(pose ? [h(PoseCard, { key: pose.revision, ...pose, ctx, sessionId })] : []),
       ...sheets.map((sheet) =>
         h(CharacterSheetReview, { key: sheet.bookId + ':' + characterSheetKey(sheet.character), ...sheet }),
       ),

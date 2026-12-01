@@ -17,13 +17,19 @@ export const inject = [
 export async function apply(ctx, config) {
   const worker = resolve('data/official-validation/integration/baseline/worker');
   const load = (name) => import(pathToFileURL(resolve(worker, name + '.mjs')));
-  const [{ installProposalTools }, { installWritingRunTools }, { novelRoot }, { nativeRevisionRound }] =
-    await Promise.all([
-      load('proposal-tools'),
-      load('writing-run-tools'),
-      load('novel-role'),
-      load('novel-tools'),
-    ]);
+  const [
+    { installProposalTools },
+    { installWritingRunTools },
+    { novelRoot },
+    { nativeRevisionRound },
+    { installPoseTools },
+  ] = await Promise.all([
+    load('proposal-tools'),
+    load('writing-run-tools'),
+    load('novel-role'),
+    load('novel-tools'),
+    load('pose-tools'),
+  ]);
   const storage = ctx.get('novelStorage');
   const instance = {
     sessions: { context: ctx },
@@ -42,6 +48,7 @@ export async function apply(ctx, config) {
   instance[Symbol('workspace')] = { ready: async () => {}, provider: () => storage.fs, db: storage.db };
   installProposalTools(instance);
   installWritingRunTools(instance);
+  installPoseTools(instance);
   ctx.on('tools/execute', (execution, next) => {
     const session = execution.agent?.session;
     const root = session ? novelRoot(ctx.get('workingDirectory').get(session)) : null;

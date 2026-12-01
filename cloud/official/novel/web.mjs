@@ -634,7 +634,9 @@ export async function startNovelWeb(
       else if (/^\/native-shell\/(conversation|sidebar|layout|settings)\.js$/.test(path))
         file = join(base, path.slice(1));
       else if (
-        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(path)
+        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book|pose-contract)\.mjs$/.test(
+          path,
+        )
       )
         file = join(base, path.slice(1));
       else if (

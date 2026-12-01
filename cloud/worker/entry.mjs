@@ -8,6 +8,7 @@ import { REQUEST_LIMIT } from './document-storage.mjs';
 import { installNovelRole } from './novel-role.mjs';
 import { installWritingRunTools } from './writing-run-tools.mjs';
 import { installProposalTools } from './proposal-tools.mjs';
+import { installPoseTools } from './pose-tools.mjs';
 import { novelRoot } from './novel-role.mjs';
 import { bootstrapBook, listBooks, BOOTSTRAP_LIMIT } from './book-catalog.mjs';
 import { manageBook, listTrashedBooks } from './book-lifecycle.mjs';
@@ -45,6 +46,7 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
     });
     installWritingRunTools(this);
     installProposalTools(this);
+    installPoseTools(this);
   }
   async alarm(...args) {
     if (this.hostFreezeState) {

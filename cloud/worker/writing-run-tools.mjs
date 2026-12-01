@@ -1,4 +1,4 @@
-import { installNovelTools } from './novel-tools.mjs';
+import { installNovelTools, nativeRevisionRound } from './novel-tools.mjs';
 import { nativeWorkspace, nativeBookTitle } from './native-workspace.mjs';
 import { makeDocumentService } from './novel-documents.mjs';
 
@@ -38,6 +38,7 @@ export function installWritingRunTools(instance) {
       const result = makeDocumentService(fs, db, root.slice('/workspace/novels/'.length), {
         runKey: instance.env.DSH_EDGE_ACCESS_KEY,
         runActor: { sessionId: agent.id },
+        revisionRound: nativeRevisionRound(exec),
         bookTitle,
       }).run({
         kind: 'writingRun',

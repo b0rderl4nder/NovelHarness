@@ -2,6 +2,7 @@
 // No new agent loop, shadow transcript, proposal engine or permission modes.
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { assistantRevision } from './revision-scope.mjs';
 
 export const name = 'novel-authoring-tools';
 export const inject = [
@@ -16,11 +17,13 @@ export const inject = [
 export async function apply(ctx, config) {
   const worker = resolve('data/official-validation/integration/baseline/worker');
   const load = (name) => import(pathToFileURL(resolve(worker, name + '.mjs')));
-  const [{ installProposalTools }, { installWritingRunTools }, { novelRoot }] = await Promise.all([
-    load('proposal-tools'),
-    load('writing-run-tools'),
-    load('novel-role'),
-  ]);
+  const [{ installProposalTools }, { installWritingRunTools }, { novelRoot }, { nativeRevisionRound }] =
+    await Promise.all([
+      load('proposal-tools'),
+      load('writing-run-tools'),
+      load('novel-role'),
+      load('novel-tools'),
+    ]);
   const storage = ctx.get('novelStorage');
   const instance = {
     sessions: { context: ctx },
@@ -39,6 +42,12 @@ export async function apply(ctx, config) {
   instance[Symbol('workspace')] = { ready: async () => {}, provider: () => storage.fs, db: storage.db };
   installProposalTools(instance);
   installWritingRunTools(instance);
+  ctx.on('tools/execute', (execution, next) => {
+    const session = execution.agent?.session;
+    const root = session ? novelRoot(ctx.get('workingDirectory').get(session)) : null;
+    const id = root && nativeRevisionRound(execution);
+    return assistantRevision.run(id ? { root, id } : null, next);
+  });
   if (config.comfyConfig) {
     const [{ installComfyTools }, { installNovelTools }, { makeDocumentService }, { imageAsset }] =
       await Promise.all([

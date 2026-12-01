@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { prepareTemplate, validTemplate, TEMPLATE_LIMIT } from './prompt-templates.mjs';
 import { makeWritingRuns, hasProse } from './writing-runs.mjs';
+import {
+  normalizeReadingPosition,
+  readReadingPosition,
+  READING_POSITION_FILE,
+} from './shared/reading-position.mjs';
 import { chapterHeading, chapterTitle, titleText } from './chapter-titles.mjs';
 import {
   imageAsset,
@@ -9,6 +14,7 @@ import {
   placeIllustration,
 } from './shared/illustrations.mjs';
 import { taskContext } from './shared/writing-prompts.mjs';
+import { writingExcerpt, writingTerms } from './shared/writing-context.mjs';
 import {
   prepareChapterOrder,
   reorderChapterFiles,
@@ -28,6 +34,7 @@ import {
 import { assessCanon, checkCanonBase, evidencePath, mergeCanonSelection } from './canon-proposals.mjs';
 import {
   outlineShape,
+  beatText,
   planningRange,
   assessOutline,
   mergeOutline,
@@ -99,6 +106,7 @@ export function makeDocumentService(
     runKey,
     runActor,
     proposalActor,
+    revisionRound,
   } = {},
 ) {
   if (!/^b-[a-f0-9]{32}$/.test(id)) fault(400, '小说标识无效。');
@@ -106,6 +114,7 @@ export function makeDocumentService(
   let receipt;
   let proposalCreationScope;
   let validatedDirectories = null;
+  let revisionChanges;
   function safe(path, missing = false) {
     const parts = path.split('/').filter(Boolean);
     let current = '';
@@ -165,9 +174,12 @@ export function makeDocumentService(
     }
     return hash.digest('hex');
   }
+  function historyPath(path, hash) {
+    return root + '/.novel-history/' + sha(path) + '/' + hash + '.md';
+  }
   function snapshot(path, current) {
     if (!current) return;
-    const history = root + '/.novel-history/' + sha(path) + '/' + current.hash + '.md';
+    const history = historyPath(path, current.hash);
     const existing = raw(history);
     if (existing && existing.hash !== current.hash) fault(409, '历史校验失败，原文未覆盖。');
     if (!existing) writeRaw(history, current.content);
@@ -214,11 +226,132 @@ export function makeDocumentService(
       fault(409, '原文已更新，请比较后处理；你的修改仍保留。', {
         current: current ? { path, text: current.text, hash: current.hash } : null,
       });
-    if (current?.text !== text) {
-      snapshot(path, current);
-      writeRaw(root + '/' + path, text);
+    snapshot(path, current);
+    writeRaw(root + '/' + path, text);
+    const saved = read(path);
+    if (revisionChanges && !path.startsWith('drafts/')) {
+      snapshot(path, { content: bytes(text), hash: saved.hash });
+      const previous = revisionChanges.get(path);
+      revisionChanges.set(path, {
+        path,
+        title: path.startsWith('chapters/') ? chapterTitle(saved.text, path).slice(0, 240) : null,
+        before: previous ? previous.before : (current?.hash ?? null),
+        after: saved.hash,
+      });
     }
-    return read(path);
+    return saved;
+  }
+  const roundPath = (key) => root + '/.novel-revisions/' + key + '.json';
+  const roundHash = (hash) => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash);
+  function readRound(key) {
+    if (!roundHash(key)) fault(400, '修改回执编号无效。');
+    const file = raw(roundPath(key));
+    if (!file) return null;
+    let record;
+    try {
+      record = JSON.parse(file.text);
+    } catch {
+      fault(409, '修改回执无法读取。');
+    }
+    if (
+      record?.version !== 1 ||
+      record.bookId !== id ||
+      record.id !== key ||
+      !['saved', 'reverted'].includes(record.status) ||
+      !Array.isArray(record.changes) ||
+      new Set(record.changes.map((change) => change?.path)).size !== record.changes.length ||
+      record.changes.some(
+        (change) =>
+          !documentPath(change?.path) ||
+          change.path.startsWith('drafts/') ||
+          !(change.before === null || roundHash(change.before)) ||
+          !roundHash(change.after) ||
+          !(change.title === null || (typeof change.title === 'string' && change.title.length <= 240)) ||
+          typeof change.interleaved !== 'boolean',
+      )
+    )
+      fault(409, '修改回执校验失败。');
+    return record;
+  }
+  function recordRound(result) {
+    if (!revisionChanges?.size) return result;
+    const existing = readRound(revisionRound);
+    if (existing?.status === 'reverted') fault(409, '本轮修改已撤回。');
+    const changes = new Map(existing?.changes.map((change) => [change.path, change]));
+    for (const change of revisionChanges.values()) {
+      const previous = changes.get(change.path);
+      changes.set(change.path, {
+        ...change,
+        before: previous ? previous.before : change.before,
+        interleaved: !!previous && (previous.interleaved || previous.after !== change.before),
+      });
+    }
+    const record = {
+      version: 1,
+      bookId: id,
+      id: revisionRound,
+      status: 'saved',
+      changes: [...changes.values()],
+    };
+    writeRaw(roundPath(revisionRound), JSON.stringify(record));
+    return { ...result, revisionRound: { id: record.id, bookId: id, count: record.changes.length } };
+  }
+  function revisionRoundAction(operation) {
+    let key = operation.id;
+    if (
+      operation.action === undefined &&
+      operation.path == null &&
+      typeof key === 'string' &&
+      key.startsWith('native:')
+    ) {
+      let turn;
+      try {
+        turn = JSON.parse(key.slice(7));
+      } catch {
+        fault(400, '对话回合标识无效。');
+      }
+      if (
+        !Array.isArray(turn) ||
+        turn.length !== 4 ||
+        !validOrigin(turn[0]) ||
+        !turn.slice(1).every((part) => Number.isSafeInteger(part) && part >= 0)
+      )
+        fault(400, '对话回合标识无效。');
+      key = sha(JSON.stringify(turn));
+    }
+    const record = readRound(key);
+    if (!record) fault(404, '找不到本轮修改回执。');
+    const snapshotFor = (path, hash) => {
+      if (hash === null) return null;
+      const saved = raw(historyPath(path, hash));
+      if (saved?.hash !== hash) fault(409, '修改快照缺失或校验失败，原内容已保留。');
+      return saved;
+    };
+    if (operation.action === undefined) {
+      if (operation.path == null) return record;
+      const change = record.changes.find(({ path }) => path === operation.path);
+      if (!change) fault(404, '本轮没有修改这个文档。');
+      return {
+        ...change,
+        beforeText: snapshotFor(change.path, change.before)?.text ?? null,
+        afterText: snapshotFor(change.path, change.after).text,
+      };
+    }
+    if (operation.action !== 'revert') fault(400, '未知修改回执操作。');
+    if (record.status === 'reverted') return record;
+    if (isGenerating()) fault(409, '本书助手仍在工作，结束后再撤回这一轮。');
+    const conflicts = record.changes
+      .filter(({ path, after, interleaved }) => interleaved || raw(root + '/' + path)?.hash !== after)
+      .map(({ path }) => path);
+    if (conflicts.length) fault(409, '书稿已有其他修改。本轮没有撤回，所有当前内容已保留。', { conflicts });
+    const restores = record.changes.map(({ path, before }) => ({ path, old: snapshotFor(path, before) }));
+    for (const { path, old } of restores) {
+      if (old) writeRaw(root + '/' + path, old.content);
+      else storage.remove(root + '/' + path);
+    }
+    const reverted = { ...record, status: 'reverted' };
+    writeRaw(roundPath(record.id), JSON.stringify(reverted));
+    return reverted;
   }
   function walk(relative, collected, depth = 0) {
     if (depth > 8) fault(413, '目录层级过深，未显示不完整列表。');
@@ -291,8 +424,100 @@ export function makeDocumentService(
     const shape = original ? outlineShape(original.text) : null;
     const index = importedChapters();
     const bindings = (shape?.chapters ?? []).map((row) => ({ row, paths: chapterPaths(row, index) }));
-    return { original, shape, bindings };
+    return { original, shape, bindings, index };
   }
+
+  function continuityReferences(record, current, planning, instruction) {
+    if (!record.writing && !record.plan) return [];
+    const withoutOutline = record.agentRequest?.withoutOutline === true;
+    const outline = withoutOutline ? null : planning?.outline;
+    const terms = writingTerms([
+      record.writing?.instruction ?? instruction,
+      outline?.title,
+      outline?.summary,
+      ...(Array.isArray(outline?.plotPoints) ? outline.plotPoints.slice(0, 12).map(beatText) : []),
+    ]);
+    const references = [];
+    function add(path, role, options, file, chapter) {
+      if (!file)
+        try {
+          file = raw(root + '/' + path);
+        } catch (error) {
+          if (!(error instanceof DocumentError)) throw error;
+          return false;
+        }
+      if (!file || (role === 'prior-prose' && !hasProse(file.text))) return false;
+      const passage = writingExcerpt(file.text, { terms, ...options });
+      if (!passage) return false;
+      const parts = file.multipart ? file.parts : file.path && file.parts?.map((part) => root + '/' + part);
+      references.push({
+        path: root + '/' + path,
+        role,
+        hash: file.hash,
+        updatedAt: file.updatedAt,
+        ...(parts?.length ? { parts } : {}),
+        ...(chapter === undefined ? {} : { chapter }),
+        ...passage,
+      });
+      return true;
+    }
+
+    if (record.writing && hasProse(current.text))
+      add(
+        current.path,
+        'current-prose',
+        {
+          limit: 800,
+          tail: record.writing.mode === 'continue',
+          range:
+            current.hash === record.baseHash && record.edit?.start < record.edit?.end ? record.edit : null,
+        },
+        current,
+      );
+    add('setting.md', 'author-setting', { limit: 700 });
+    if (!withoutOutline) add(DIRECTION, 'story-direction', { limit: 650 });
+
+    let linked;
+    try {
+      linked = chapterOutline();
+    } catch {
+      // A missing or ambiguous chapter order does not assign prose to a guessed chapter.
+      return references;
+    }
+    const byNumber = new Map();
+    const ownerCounts = new Map();
+    function link(number, paths) {
+      for (const path of paths) ownerCounts.set(path, (ownerCounts.get(path) ?? 0) + 1);
+      if (Number.isSafeInteger(number) && number >= 1)
+        byNumber.set(number, byNumber.has(number) ? [] : paths);
+    }
+    for (const { row, paths } of linked.bindings) link(Number(row.chapter), paths);
+    const outlined = new Set(byNumber.keys());
+    for (const row of linked.index) {
+      const number = Number(row?.chapter);
+      if (!Number.isSafeInteger(number) || number < 1 || outlined.has(number)) continue;
+      try {
+        link(number, chapterPaths({ chapter: number }, [row]));
+      } catch (error) {
+        if (!(error instanceof DocumentError)) throw error;
+        link(number, []);
+      }
+    }
+    const chapters = [...byNumber].filter(
+      ([, paths]) => paths.length === 1 && ownerCounts.get(paths[0]) === 1,
+    );
+    const currentChapter =
+      record.plan?.range.start ?? chapters.find(([, [path]]) => path === current.path)?.[0];
+    if (currentChapter === undefined) return references;
+    const previous = chapters.filter(([number]) => number < currentChapter).sort(([a], [b]) => b - a);
+    let included = 0;
+    for (const [number, [path]] of previous.slice(0, 4)) {
+      if (add(path, 'prior-prose', { limit: 750, tail: included === 0 }, undefined, number)) included++;
+      if (included === 2) break;
+    }
+    return references;
+  }
+
   function prepareWritingChapters(range, expectedHash) {
     const { original, shape, bindings } = chapterOutline();
     if (!original || original.hash !== expectedHash) fault(409, '大纲已变化或不存在，未创建连写空章。');
@@ -836,6 +1061,37 @@ export function makeDocumentService(
       reused = true;
       createdChapter = record.agentRequest.createdChapter;
     } else {
+      const standalone = request.without_outline && ['write', 'new-chapter'].includes(request.mode);
+      if (
+        !request.path &&
+        request.chapter === undefined &&
+        proseFields === fields[request.mode] &&
+        !standalone
+      ) {
+        const last = readReadingPosition(fs, root);
+        let file;
+        if (last)
+          try {
+            file = raw(root + '/' + last.path);
+          } catch (error) {
+            if (!(error instanceof DocumentError)) throw error;
+          }
+        if (file) {
+          const chapter = chapterPlanning(last.path).outline?.chapter;
+          return {
+            version: 1,
+            bookId: id,
+            authorRequest: request.instruction,
+            targetRequired: true,
+            readingHint: {
+              role: 'book-last-reading-position',
+              path: root + '/' + last.path,
+              title: chapterTitle(file.text, last.path).slice(0, 200),
+              ...(chapter === undefined ? {} : { chapter }),
+            },
+          };
+        }
+      }
       const op = { kind: 'propose', originSessionId: proposalActor.sessionId };
       const outline = raw(root + '/outline.json');
       if (!outline && request.mode !== 'canon') save('outline.json', '[]', null);
@@ -939,6 +1195,7 @@ export function makeDocumentService(
           actor: proposalActor.sessionId,
           mode: request.mode,
           createdChapter,
+          ...(!op.writing ? { instruction: request.instruction } : {}),
           ...(request.without_outline ? { withoutOutline: true } : {}),
         },
       };
@@ -1315,6 +1572,15 @@ export function makeDocumentService(
       return { path: saved.path, hash: saved.hash, images: illustrationEntries(saved.text), saved: true };
     }
     if (operation.kind === 'content') return manageContent(operation);
+    if (operation.kind === 'readingPosition') {
+      const position = normalizeReadingPosition(operation);
+      if (!position) fault(400, '章节位置无效。');
+      if (!storage.inspect(root + '/' + position.path)) fault(404, '章节已不存在。');
+      const current = readReadingPosition(fs, root);
+      if (JSON.stringify(current) !== JSON.stringify(position))
+        writeRaw(root + '/' + READING_POSITION_FILE, JSON.stringify(position));
+      return position;
+    }
     if (operation.kind === 'identity')
       return {
         version: 1,
@@ -1355,6 +1621,7 @@ export function makeDocumentService(
             a.path.localeCompare(b.path, 'zh-CN', { numeric: true })
           : a.path.localeCompare(b.path, 'zh-CN', { numeric: true }),
       );
+      const readingPosition = readReadingPosition(fs, root);
       return {
         book: { id, title: bookTitle ?? book.title, root, format: book.format, stats: book.stats },
         limits: { documentBytes: DOCUMENT_LIMIT, partBytes: LIMIT, selectionBytes: 32768 },
@@ -1362,6 +1629,9 @@ export function makeDocumentService(
         proposals: collected.proposals,
         outlineParts: collected.outlineParts,
         outlineChapterCount: bindings.length,
+        ...(collected.files.some((file) => file.category === 'chapter' && file.path === readingPosition?.path)
+          ? { readingPosition }
+          : {}),
         ...(navigationWarning ? { navigationWarning } : {}),
       };
     }
@@ -1516,7 +1786,7 @@ export function makeDocumentService(
           writeRaw(proposalPath(record.id), JSON.stringify(record, null, 2));
       }
       const view = run({ kind: 'review', id: record.id });
-      const current = read(record.target);
+      const current = view.current;
       const warning =
         view.contextWarning ||
         view.orderWarning ||
@@ -1555,7 +1825,12 @@ export function makeDocumentService(
         proposalId: record.id,
         task: taskContext(
           { id, root, title: bookTitle ?? receipt.title },
-          { ...current, ...(view.writingContext?.outline ? { outline: view.writingContext.outline } : {}) },
+          {
+            ...current,
+            ...(view.writingContext?.outline && !record.agentRequest?.withoutOutline
+              ? { outline: view.writingContext.outline, outlineHash: view.writingContext.outlineHash }
+              : {}),
+          },
           record,
           [
             'seed.md',
@@ -1578,6 +1853,9 @@ export function makeDocumentService(
                 ]
               : [];
           }),
+          operation.action === 'inspect' && operation.versionOnly !== true && record.status === 'pending'
+            ? continuityReferences(record, current, view.writingContext, record.agentRequest?.instruction)
+            : [],
         ),
         status: published ? 'accepted' : record.status,
         target: record.target,
@@ -1876,7 +2154,10 @@ export function makeDocumentService(
       let promptTemplate;
       if (operation.writing || plan) {
         const rules = raw(root + '/rules.json');
-        const planning = operation.writing ? chapterPlanning(target.path) : null;
+        const planning =
+          operation.writing && !proposalCreationScope?.agentRequest?.withoutOutline
+            ? chapterPlanning(target.path)
+            : null;
         const rows = plan ? outlineShape(target.text).chapters : [];
         const key = operation.writing
           ? (operation.writing.templateKey ?? 'write')
@@ -2051,6 +2332,7 @@ export function makeDocumentService(
         writingRuns.afterResolve(record, operation.kind === 'accept', read(record.target), draft.hash);
       return { ok: true, document: read(record.target) };
     }
+    if (operation.kind === 'revisionRound') return revisionRoundAction(operation);
     if (operation.kind === 'history') {
       if (!documentPath(operation.path)) fault(400, '不支持的路径。');
       const scope = sha(root + '/' + operation.path);
@@ -2118,5 +2400,15 @@ export function makeDocumentService(
     }
     fault(400, '未知书稿操作。');
   }
-  return { run: (operation) => db.transactionSync(() => run(operation)) };
+  return {
+    run: (operation) =>
+      db.transactionSync(() => {
+        revisionChanges = roundHash(revisionRound) ? new Map() : null;
+        try {
+          return recordRound(run(operation));
+        } finally {
+          revisionChanges = null;
+        }
+      }),
+  };
 }

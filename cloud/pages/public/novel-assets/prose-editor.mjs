@@ -143,6 +143,9 @@ export function createProseEditor(React) {
           latest.current.onPosition?.({
             caret: editor.state.selection.main.head,
             scrollTop: editor.scrollDOM.scrollTop,
+            anchor: editor.lineBlockAtHeight(
+              Math.max(0, editor.scrollDOM.getBoundingClientRect().top - editor.documentTop),
+            ).from,
           });
       };
       const queuePosition = () => {
@@ -214,7 +217,13 @@ export function createProseEditor(React) {
       });
       view.current = editor;
       const restoreFrame = requestAnimationFrame(() => {
-        if (Number.isFinite(initialPosition?.scrollTop))
+        if (Number.isSafeInteger(initialPosition?.anchor))
+          editor.dispatch({
+            effects: EditorView.scrollIntoView(Math.min(source.length, initialPosition.anchor), {
+              y: 'start',
+            }),
+          });
+        else if (Number.isFinite(initialPosition?.scrollTop))
           editor.scrollDOM.scrollTop = Math.max(0, initialPosition.scrollTop);
         editor.scrollDOM.addEventListener('scroll', queuePosition, { passive: true });
       });

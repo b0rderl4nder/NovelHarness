@@ -134,6 +134,9 @@ try {
   await expired.arrayBuffer();
   const expiredDeployment = await response(0, '/api/deployment/details');
   assert.equal(expiredDeployment.status, 401);
+  const expiredBackup = await response(0, api + '/portable-backup');
+  assert.equal(expiredBackup.status, 401);
+  await expiredBackup.arrayBuffer();
   await expiredDeployment.arrayBuffer();
   await call(0, '/api/auth/login', { pin: '975319' });
   const cross = await fetch(app.origin + '/api/novels', { headers: { origin: 'https://wrong.example' } });
@@ -170,6 +173,16 @@ try {
   const remote = await fetch(app.localOrigin + '/api/novels', { headers: { ...relay, cookie } });
   assert.equal(remote.status, 200);
   assert.equal((await remote.json()).books.length, 1);
+  const remoteBackup = await fetch(app.localOrigin + api + '/portable-backup', {
+    headers: { ...relay, cookie },
+  });
+  assert.equal(remoteBackup.status, 200);
+  assert.match(remoteBackup.headers.get('cache-control'), /no-store/);
+  const portable = await remoteBackup.json();
+  assert.equal(portable.sourceId, bundle.manifest.id);
+  assert.equal(portable.sessions.length, 1);
+  assert.equal(JSON.stringify(portable).includes('fixture-only-no-model-requests'), false);
+  report.authenticatedRelayBookBackup = true;
   const spoof = await fetch(app.localOrigin + '/api/novels', {
     headers: { ...relay, 'x-novel-host-auth': 'incorrect', cookie },
   });

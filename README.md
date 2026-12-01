@@ -268,13 +268,27 @@ npm run autostart:remove
 
 ## 数据与备份
 
+### 备份单本小说
+
+在书库选「备份」，把正文、章纲、设定、版本历史、章节插图和绑定本书的助手对话及附件保存到一个 JSON 文件。备份文件包含私人写作内容，请在可信位置保管。模型配置、PIN 和恢复口令保留在主机。
+
+从「导入 / 恢复」选该文件，确认「恢复为副本」。恢复后可在副本继续打开助手对话。重复导入同一份文件会保留已经恢复的副本和随后的编辑。较早的纯书稿备份仍可恢复。便携备份上限为 32 MiB，超过上限时使用下面的主机空间备份。
+
 ### 备份完整空间
 
 先等 AI 完成、停稳服务，再备份整个数据目录。
 
 - 访客模式必须保留 `visitor-secret.json`，否则原浏览器 Cookie 无法继续识别空间。
-- 私人模式必须保留 `main.sqlite`、完整 `home/`、`owner-key.txt` 和模式登记文件。
-- 单本小说导出适合保存作品或跨空间导入，**不包含全部原生对话和全局模型配置**。
+- 私人模式可在项目根目录运行下面的命令，分别创建加密归档和从归档恢复到新的数据目录。两步均从终端读取独立的备份口令，恢复需要原口令。
+
+```shell
+node cloud/selfhost/space-backup.mjs backup backups/novel-space.nhspace
+node cloud/selfhost/space-backup.mjs restore backups/novel-space.nhspace restored-novel-data
+```
+
+`backups/` 需要已存在，归档和恢复目录需是新路径。整空间备份保留 SQLite、原生对话及附件、PIN、恢复口令与 `home/` 中的模型配置。宿主程序、反向代理、隧道和外部生图服务配置随部署环境单独维护，插件依赖由目标安装重新准备。恢复后将验证实例的 `dataDirectory` 指向新目录。
+
+旧正式站也可直接备份。确认任务结束、停稳后，在命令末尾加 `--data-dir` 并指向旧运行目录里的 `data/official-validation/integration/formal-promotion`。命令核验正式站身份、进程记录和归档期间的数据状态，原库无需登记或迁移。恢复出的新目录可由统一入口以 `shared` 模式启动。
 
 默认构建目录沿用 `data/anonymous-runtime/`。未显式指定数据目录时，空间也可能位于其内部的 `visitors/` 或 `shared/` 目录；删除程序目录前必须检查数据位置。旧访客签名密钥首次升级时会原样保留到默认数据目录，原文件也保留。
 

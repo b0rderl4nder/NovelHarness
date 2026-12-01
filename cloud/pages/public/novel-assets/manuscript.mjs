@@ -17,6 +17,7 @@ import { mixedEndings } from './editor-text.mjs';
 import { createProseEditor } from './prose-editor.mjs';
 import { illustrationEntries } from '../../../worker/shared/illustrations.mjs';
 import { readDraft, writeDraft, settleDraft } from './draft-cache.mjs';
+import { normalizeReadingPosition } from '../../../worker/shared/reading-position.mjs';
 import { createChapterNavigation } from './chapter-navigation.mjs';
 import { createContentManagement } from './content-management.mjs';
 import { createChapterOrderEditor } from './chapter-order-editor.mjs';
@@ -45,11 +46,16 @@ const TYPE = 'novel-manuscript',
 const chapterPositionKey = (bookId) => 'novel-chapter-position:' + bookId;
 function readChapterPosition(bookId) {
   try {
-    return JSON.parse(localStorage.getItem(chapterPositionKey(bookId)));
+    const record = JSON.parse(localStorage.getItem(chapterPositionKey(bookId)));
+    const value = normalizeReadingPosition(record);
+    return value && { ...value, pending: record.pending === true };
   } catch {
     return null;
   }
 }
+const connectionFailure = (error) => !error.status || error.status === 408 || error.status >= 500;
+const validLocalDraft = (saved) =>
+  typeof saved?.text === 'string' && typeof saved.baseText === 'string' && /^[a-f0-9]{64}$/.test(saved.hash);
 export function installManuscript(ctx, React, { navigation: appNavigation, createPortal } = {}) {
   const h = React.createElement,
     { useState, useEffect, useRef } = React;
@@ -201,20 +207,57 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       handledNavigation = useRef(null),
       latestNavigation = useRef(navigation),
       state = useRef({});
-    const chapterPosition = useRef(null);
-    function rememberChapter(path, position) {
-      if (!embedded) return;
-      chapterPosition.current = { path, position };
+    const chapterPosition = useRef(null),
+      positionTimer = useRef(null),
+      positionInFlight = useRef(false);
+    function storeChapterPosition(value) {
+      chapterPosition.current = value;
       try {
-        localStorage.setItem(chapterPositionKey(id), JSON.stringify(chapterPosition.current));
+        localStorage.setItem(chapterPositionKey(id), JSON.stringify(value));
       } catch {
         // Local preferences must not block document access.
       }
+    }
+    async function syncChapterPosition() {
+      clearTimeout(positionTimer.current);
+      if (positionInFlight.current || !chapterPosition.current?.pending) return;
+      const active = chapterPosition.current;
+      positionInFlight.current = true;
+      try {
+        await api('reading-position', { path: active.path, position: active.position });
+        if (chapterPosition.current === active) storeChapterPosition({ ...active, pending: false });
+      } catch {
+        // Keep the browser position for the next interaction or reconnect.
+      } finally {
+        positionInFlight.current = false;
+        if (chapterPosition.current !== active && chapterPosition.current?.pending)
+          positionTimer.current = setTimeout(syncChapterPosition, 1500);
+      }
+    }
+    function rememberChapter(path, position, sync = false) {
+      if (!embedded) return;
+      const value = normalizeReadingPosition({ path, position });
+      if (!value) return;
+      const previous = chapterPosition.current;
+      if (
+        value.path === previous?.path &&
+        (JSON.stringify(value.position) === JSON.stringify(previous.position) ||
+          (value.position?.anchor !== undefined &&
+            value.position.anchor === previous.position?.anchor &&
+            value.position.caret === previous.position.caret))
+      )
+        return;
+      storeChapterPosition({ ...value, pending: sync });
+      clearTimeout(positionTimer.current);
+      if (sync) positionTimer.current = setTimeout(syncChapterPosition, 1500);
     }
     const operation = useRef(false),
       reviewFetch = useRef(0),
       reviewEpoch = useRef(0),
       reviewIdentity = useRef(null);
+    const autoSaveFailure = useRef(null);
+    const saving = useRef(new Map());
+    const [reconnected, setReconnected] = useState(0);
     const historyOwner = useRef(null),
       body = useRef(null),
       historyPosition = useRef(null),
@@ -491,7 +534,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           throw new Error('草稿仍在变化，未切换；请稍后再试。');
       }
     }
-    async function select(path, preserve = true, request) {
+    async function select(path, preserve = true, request, { initial = false, localOnly = false } = {}) {
       // Reserve ownership before awaiting local draft persistence. A slower
       // earlier navigation must never become the newest request afterwards.
       const serial = request ?? ++selectionRequest.current;
@@ -518,9 +561,15 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           }
         }
         if (serial !== selectionRequest.current) return false;
+        if (preserve && !initial && selected.current !== path) flushChapterDraft();
         setOpening(path);
-        const [value, local] = await Promise.all([
-          api('document', null, { path }),
+        const [remote, local] = await Promise.all([
+          localOnly
+            ? { unavailable: true }
+            : api('document', null, { path }).then(
+                (value) => ({ value }),
+                (error) => ({ error }),
+              ),
           readDraft(draftKey(path)).then(
             (saved) => ({ saved }),
             (cacheError) => ({ cacheError }),
@@ -528,12 +577,16 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         ]);
         const { saved, cacheError } = local;
         if (serial !== selectionRequest.current) return;
+        const offline = !remote.value && (remote.unavailable || connectionFailure(remote.error));
+        if (!remote.value && (!offline || !validLocalDraft(saved)))
+          throw remote.error ?? new Error('本机没有可恢复的草稿。');
+        const value = remote.value ?? { path, text: saved.baseText, hash: saved.hash };
         selected.current = path;
         setShowImportRecords(false);
         if (path.startsWith('chapters/')) {
           lastChapter.current = path;
           const previous = chapterPosition.current ?? readChapterPosition(id);
-          rememberChapter(path, previous?.path === path ? previous.position : null);
+          rememberChapter(path, previous?.path === path ? previous.position : null, !initial);
         } else if (
           !['outline.json', 'rules.json', DIRECTION_PATH].includes(path) &&
           !path.startsWith('drafts/')
@@ -550,13 +603,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         setLegacyAlternative(saved?.legacyAlternative ?? null);
         setDraftStatus(saved ? { path, text: saved.text, phase: saved.warning ? 'error' : 'saved' } : null);
         try {
-          if (
-            saved &&
-            typeof saved.text === 'string' &&
-            typeof saved.baseText === 'string' &&
-            /^[a-f0-9]{64}$/.test(saved.hash) &&
-            saved.text !== value.text
-          ) {
+          if (validLocalDraft(saved) && saved.text !== value.text) {
             setDocument({ ...value, text: saved.baseText, hash: saved.hash });
             setText(saved.text);
             state.current = {
@@ -566,7 +613,9 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
               conflict: saved.hash !== value.hash ? value : null,
             };
             if (saved.hash !== value.hash) setConflict(value);
-            setMessage(saved.warning || '已恢复这台设备未保存的修改。');
+            setMessage(
+              saved.warning || (offline ? '连接中断，已打开本机草稿。' : '已恢复这台设备未保存的修改。'),
+            );
           } else setMessage(saved?.warning || (cacheError ? cacheError.message : '已读取'));
         } catch {
           setMessage('已读取；本地草稿不可用，请及时保存。');
@@ -636,6 +685,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                     : null)
                 )?.path;
         }
+        if (path !== selected.current) flushChapterDraft();
         if (path && !(await select(path, false, serial))) return;
         if (serial !== selectionRequest.current) return;
         setPanel(key);
@@ -777,15 +827,69 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         return result;
       }, true);
     }
-    async function save() {
+    function flushChapterDraft() {
       const current = state.current;
-      setMessage('正在保存…');
-      const value = await api('document', {
-        path: current.document.path,
-        text: current.text,
-        expectedHash: current.document.hash,
-      });
-      if (selected.current === value.path) {
+      if (
+        !embedded ||
+        operation.current ||
+        current.conflict ||
+        !current.dirty ||
+        !current.document?.path.startsWith('chapters/') ||
+        navigator.onLine === false
+      )
+        return;
+      void save(true, true).catch(() => {});
+    }
+    async function save(automatic = false, leaving = false) {
+      const path = state.current.document?.path;
+      if (!path) return;
+      const active = saving.current.get(path);
+      if (active) {
+        if (automatic) return;
+        await active;
+        if (!state.current.dirty || state.current.document?.path !== path) return;
+      }
+      const pending = saveDocument(automatic, leaving);
+      saving.current.set(path, pending);
+      try {
+        await pending;
+      } finally {
+        if (saving.current.get(path) === pending) saving.current.delete(path);
+      }
+    }
+    async function saveDocument(automatic, leaving) {
+      const current = state.current;
+      if (!current.document || (automatic && (!current.dirty || current.conflict))) return;
+      if (!leaving) setMessage(automatic ? '自动保存中…' : '正在保存…');
+      let value;
+      try {
+        value = await api('document', {
+          path: current.document.path,
+          text: current.text,
+          expectedHash: current.document.hash,
+        });
+      } catch (error) {
+        if (error.status === 409 && error.current?.text === current.text)
+          value = { ...current.document, ...error.current };
+        else {
+          if (automatic && !leaving) {
+            const previous = autoSaveFailure.current;
+            const attempts =
+              previous?.path === current.document.path && previous.text === current.text
+                ? previous.attempts + 1
+                : 1;
+            autoSaveFailure.current = {
+              path: current.document.path,
+              text: current.text,
+              attempts,
+              delay: connectionFailure(error) && attempts <= 2 ? attempts * 5000 : null,
+            };
+          }
+          throw error;
+        }
+      }
+      autoSaveFailure.current = null;
+      if (selected.current === value.path && state.current.document?.hash === current.document.hash) {
         state.current = {
           ...state.current,
           document: value,
@@ -794,10 +898,11 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         };
         setDocument(value);
         setConflict(null);
-        setMessage(state.current.text === current.text ? '已保存' : '旧版本已保存，当前新修改尚未保存。');
+        if (!leaving)
+          setMessage(state.current.text === current.text ? '已保存' : '旧版本已保存，当前新修改尚未保存。');
         // Collapse only the successfully committed view, never a newer draft
         // typed while the request was in flight or a different selection.
-        if (!state.current.dirty) {
+        if (!automatic && !state.current.dirty) {
           setDocumentOptions(false);
           setChapterDirectory(false);
         }
@@ -809,13 +914,14 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           text: current.text,
         });
       } catch {
-        setMessage(
-          state.current.text === current.text
-            ? '云端已保存；本机草稿清理未完成，旧恢复副本仍保留。'
-            : '旧版本已保存，当前新修改尚未保存；本机缓存异常，请下载备份。',
-        );
+        if (selected.current === value.path && !leaving)
+          setMessage(
+            state.current.text === current.text
+              ? '云端已保存；本机草稿清理未完成，旧恢复副本仍保留。'
+              : '旧版本已保存，当前新修改尚未保存；本机缓存异常，请下载备份。',
+          );
       }
-      await loadList();
+      if (!automatic) await loadList();
     }
     function edit(value) {
       setText(value);
@@ -1302,7 +1408,12 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       loadList()
         .then((result) => {
           if (!alive || selected.current || selectionRequest.current !== initialSelection) return;
-          const rememberedChapter = embedded ? readChapterPosition(id)?.path : null;
+          const local = embedded ? readChapterPosition(id) : null;
+          const remote = embedded ? normalizeReadingPosition(result.readingPosition) : null;
+          const remembered = local?.pending ? local : (remote ?? local);
+          if (remembered && result.documents.some((item) => item.path === remembered.path))
+            storeChapterPosition(remembered);
+          const rememberedChapter = chapterPosition.current?.path;
           const first =
             (rememberedChapter
               ? result.documents.find(
@@ -1315,18 +1426,81 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
             result.documents.find((item) => item.path === 'seed.md');
           if (first) {
             if (embedded && first.path === 'outline.json') setPanel('outline');
-            return select(first.path);
+            return select(first.path, true, undefined, { initial: true });
           } else setMessage('先规划大纲，或创建第一章。');
+        })
+        .catch(async (error) => {
+          if (!alive || selected.current || selectionRequest.current !== initialSelection) return;
+          const local = embedded ? readChapterPosition(id) : null;
+          if (!local || !connectionFailure(error)) throw error;
+          storeChapterPosition(local);
+          if (!(await select(local.path, false, undefined, { initial: true, localOnly: true }))) return;
+          setListing({
+            book: { id, root: '/workspace/novels/' + id, title: bookWorkspace?.title ?? '书稿' },
+            documents: [{ path: local.path, category: 'chapter' }],
+            proposals: [],
+            outlineParts: [],
+          });
         })
         .then(() => {
           if (alive) setPresentationReady(true);
         })
-        .catch(say);
+        .catch((error) => {
+          if (alive) say(error);
+        });
       return () => {
         alive = false;
         selectionRequest.current++;
       };
     }, [id]);
+    useEffect(() => {
+      if (!embedded) return;
+      const online = () => {
+        autoSaveFailure.current = null;
+        setReconnected((value) => value + 1);
+        void syncChapterPosition();
+        wakeBookChanges(api);
+      };
+      const hide = () => {
+        void syncChapterPosition();
+      };
+      window.addEventListener('online', online);
+      window.addEventListener('pagehide', hide);
+      return () => {
+        window.removeEventListener('online', online);
+        window.removeEventListener('pagehide', hide);
+        hide();
+      };
+    }, [id, embedded]);
+    useEffect(() => {
+      if (
+        !embedded ||
+        !dirty ||
+        busy ||
+        opening ||
+        conflict ||
+        management ||
+        history ||
+        !document?.path.startsWith('chapters/') ||
+        navigator.onLine === false
+      )
+        return;
+      const failure = autoSaveFailure.current;
+      const delay = failure?.path === document.path && failure.text === text ? failure.delay : 1500;
+      if (delay === null) return;
+      const timer = setTimeout(() => {
+        const current = state.current;
+        if (
+          !operation.current &&
+          pendingSelection.current === null &&
+          !current.conflict &&
+          current.document?.path === document.path &&
+          current.text === text
+        )
+          void perform(() => save(true));
+      }, delay);
+      return () => clearTimeout(timer);
+    }, [embedded, dirty, document?.path, text, busy, opening, conflict, management, history, reconnected]);
     useEffect(() => {
       const handler = (event) => {
         if (state.current.dirty) {
@@ -2504,7 +2678,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                                               embedded && document.path.startsWith('chapters/')
                                                 ? (position) => {
                                                     if (lastChapter.current === document.path)
-                                                      rememberChapter(document.path, position);
+                                                      rememberChapter(document.path, position, true);
                                                   }
                                                 : null,
                                             illustrationApi: document.path.startsWith('chapters/')

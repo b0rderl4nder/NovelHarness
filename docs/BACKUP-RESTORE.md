@@ -1,5 +1,9 @@
 # Backup and Restore
 
+The current NovelHarness self-hosted edition documents per-book backup and encrypted private-space recovery in [the README](../README.md#数据与备份).
+
+## Legacy server
+
 The server creates SQLite online backups under `DATA_DIR/backups` and retains seven daily plus four weekly copies. `server.key` is copied alongside them because encrypted API settings cannot be recovered without it.
 
 ## Restore

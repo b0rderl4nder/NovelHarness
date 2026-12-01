@@ -911,7 +911,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
           { className: 'novel-account-note' },
           h('h2', null, '作品备份'),
           h('p', null, '各访客仍使用服务器上的独立 SQLite、对话和配置；不是只保存在浏览器里。'),
-          h('p', null, '在书库的「管理作品」中导出备份。单本备份不含原生对话和全局模型配置。'),
+          h('p', null, '在书库备份单本小说，保留正文、版本、助手对话和附件。PIN 与模型配置由主机加密备份。'),
           h('p', { className: 'novel-app-hint' }, '部署者仍可管理服务器数据，此空间不提供端到端加密。'),
         ),
       );

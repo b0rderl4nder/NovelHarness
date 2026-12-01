@@ -67,9 +67,13 @@ export function createBookSync(
       else arm(0);
     }
   };
+  const wakeBook = (event) => {
+    if (event.detail === api.bookId) wake();
+  };
   events?.addEventListener('focus', wake);
   events?.addEventListener('online', wake);
   events?.addEventListener('pageshow', wake);
+  events?.addEventListener('novel:book-updated', wakeBook);
   visibility?.addEventListener('visibilitychange', wake);
   return {
     subscribe(listener) {
@@ -86,6 +90,7 @@ export function createBookSync(
       events?.removeEventListener('focus', wake);
       events?.removeEventListener('online', wake);
       events?.removeEventListener('pageshow', wake);
+      events?.removeEventListener('novel:book-updated', wakeBook);
       visibility?.removeEventListener('visibilitychange', wake);
     },
     get version() {
@@ -111,4 +116,7 @@ export function watchBookChanges(api, listener) {
 }
 export function wakeBookChanges(api) {
   monitors.get(api)?.sync.wake();
+}
+export function notifyBookChanges(bookId) {
+  globalThis.window?.dispatchEvent(new CustomEvent('novel:book-updated', { detail: bookId }));
 }

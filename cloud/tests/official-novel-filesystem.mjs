@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { writeFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DefenseInDepthBox } from '../official/node_modules/just-bash/dist/bundle/index.js';
+import { assistantRevision } from '../official/novel/revision-scope.mjs';
 
 export async function verifyOfficialNovelFilesystem({ ctx, storage, root, service }) {
   const fs = ctx.get('fs');
@@ -90,6 +91,24 @@ export async function verifyOfficialNovelFilesystem({ ctx, storage, root, servic
   assert.equal(await fs.readText(logical), large);
   assert.equal((await fs.stat(logical)).size, Buffer.byteLength(large));
   const shell = ctx.get('shell');
+  const revisionId = '5'.repeat(64);
+  const roundPath = 'chapters/provider-round.md';
+  const roundTarget = await fs.resolve(root + '/' + roundPath);
+  await assistantRevision.run({ root, id: revisionId }, async () => {
+    await fs.writeText(roundTarget, '# 原生编辑\n\n第一版。\n', { kind: 'createIfAbsent' });
+    const edit = await shell.execute(
+      shell.resolve({
+        command: 'printf "# 原生编辑\\n\\n第二版。\\n" > chapters/provider-round.md',
+        workdir: root,
+      }),
+    );
+    assert.equal((await edit.result()).exitCode, 0);
+  });
+  const revision = service.run({ kind: 'revisionRound', id: revisionId, path: roundPath });
+  assert.equal(revision.beforeText, null);
+  assert.equal(revision.afterText, '# 原生编辑\n\n第二版。\n');
+  assert.equal(service.run({ kind: 'revisionRound', id: revisionId, action: 'revert' }).status, 'reverted');
+  assert.equal(await fs.stat(roundTarget), undefined);
   const largeRead = await shell.execute(
     shell.resolve({
       command: 'cat chapters/multipart-check.md',

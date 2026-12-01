@@ -42,7 +42,8 @@ export function canonProposalPrompt(book, proposal, instruction = '') {
 }
 // Structured tool result: task identity, author intent, frozen template,
 // material directory and storage parameters. No prose executionPrompt.
-export function taskContext(book, document, proposal, documents = []) {
+export function taskContext(book, document, proposal, documents = [], references = []) {
+  const authorRequest = proposal.writing?.instruction ?? proposal.agentRequest?.instruction;
   return {
     version: 1,
     kind:
@@ -54,7 +55,7 @@ export function taskContext(book, document, proposal, documents = []) {
       ...(document.parts?.length ? { parts: document.parts.map((path) => book.root + '/' + path) } : {}),
     },
     draft: book.root + '/' + proposal.draft,
-    ...(proposal.writing ? { authorRequest: proposal.writing.instruction } : {}),
+    ...(typeof authorRequest === 'string' ? { authorRequest } : {}),
     ...(proposal.writing
       ? {
           writing: {
@@ -68,8 +69,16 @@ export function taskContext(book, document, proposal, documents = []) {
     ...(proposal.plan ? { plan: proposal.plan } : {}),
     ...(proposal.sources ? { sources: proposal.sources } : {}),
     ...(proposal.promptTemplate ? { template: proposal.promptTemplate } : {}),
-    ...(document.outline ? { chapterOutline: document.outline } : {}),
+    ...(document.outline
+      ? {
+          chapterOutline: document.outline,
+          ...(document.outlineHash
+            ? { chapterOutlineSource: { path: book.root + '/outline.json', hash: document.outlineHash } }
+            : {}),
+        }
+      : {}),
     materials: materialSources(book, documents),
+    ...(references.length ? { references } : {}),
     publication: proposal.publication ?? { mode: 'review' },
     withoutOutline: proposal.agentRequest?.withoutOutline === true,
     contentFormat: proposal.target.endsWith('.json') ? 'json' : 'markdown',

@@ -9,6 +9,7 @@ import {
   sameBytes,
   makeBackup,
 } from './backup.mjs';
+import { PORTABLE_BOOK_LIMIT } from '../../../worker/shared/portable-book.mjs';
 
 function validId(id) {
   return typeof id === 'string' && /^b-[a-f0-9]{32}$/.test(id);
@@ -254,6 +255,30 @@ export function makeWorkspaceClient(fetcher = fetch) {
         throw new Error('备份期间书名发生变化，未下载混合版本；请重试。');
       signal?.throwIfAborted();
       return backup;
+    },
+    async portableBackup(id, { signal } = {}) {
+      if (!validId(id)) throw new Error('小说标识无效。');
+      const response = await call('/api/novels/' + id + '/portable-backup', { signal });
+      if (!response.ok) {
+        const value = await response.json().catch(() => null);
+        throw new Error(value?.error || '本书备份失败，请稍后重试。');
+      }
+      const blob = await response.blob();
+      if (!blob.size || blob.size > PORTABLE_BOOK_LIMIT) throw new Error('未收到完整的本书备份。');
+      return blob;
+    },
+    async restorePortableBackup(file, { signal } = {}) {
+      if (file.size > PORTABLE_BOOK_LIMIT) throw new Error('备份超过 32 MiB 便携恢复上限。');
+      const response = await call('/api/novel-portable-restore', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: file,
+        signal,
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !validId(result?.book?.id))
+        throw new Error(result?.error || '恢复未完成，请刷新书库后重试。');
+      return { ...result, book: parseManifest(JSON.stringify(result.book), result.book.id) };
     },
     async import(bundle, { signal, onProgress = () => {} } = {}) {
       const { manifest, files } = bundle;

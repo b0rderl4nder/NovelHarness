@@ -20,6 +20,8 @@ import './transport.test.mjs';
 import './backup.test.mjs';
 import './backup-snapshot-client.test.mjs';
 import './backup-download.test.mjs';
+import '../official/novel/portable-backup.test.mjs';
+import '../selfhost/space-backup.test.mjs';
 import './deployment-readiness.test.mjs';
 import './pin.test.mjs';
 import './manuscript.test.mjs';

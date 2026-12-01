@@ -5,6 +5,7 @@ import { posix, resolve as hostResolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { initializeNovelStorage, isVirtualPath, canonicalVirtualPath } from './storage.mjs';
+import { assistantRevision } from './revision-scope.mjs';
 
 export const name = 'novel-sqlite-filesystem';
 const virtual = isVirtualPath;
@@ -82,11 +83,13 @@ export class NovelFileSystem extends FileSystem {
       path = this.path(child);
     return path === base || path.startsWith(base + '/');
   }
-  document(path) {
+  document(path, revision) {
     const match = /^\/workspace\/novels\/(b-[a-f0-9]{32})\/(.+)$/.exec(path);
     if (!match || !this.documents.documentPath(match[2])) return null;
     return {
-      service: this.documents.makeDocumentService(this.storage.fs, this.storage.db, match[1]),
+      service: this.documents.makeDocumentService(this.storage.fs, this.storage.db, match[1], {
+        revisionRound: revision?.root === '/workspace/novels/' + match[1] ? revision.id : undefined,
+      }),
       relative: match[2],
     };
   }
@@ -224,7 +227,7 @@ export class NovelFileSystem extends FileSystem {
         throw new FsError('File already exists', 'FS_NOT_OBSERVED');
       if (expected?.kind === 'replaceIfVersion' && version !== expected.version)
         throw new FsError('File version changed', 'FS_STALE_VERSION');
-      const doc = this.document(path),
+      const doc = this.document(path, assistantRevision.getStore()),
         before = version === undefined ? null : text(this.bytes(target));
       if (doc)
         doc.service.run({

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installPoseTools, POSE_FILE, runPoseTool } from '../worker/pose-tools.mjs';
 import { neutralPose, POSE_FORMAT, POSE_JOINTS, validatePose } from '../worker/shared/pose-contract.mjs';
+import { makeDocumentService } from '../worker/novel-documents.mjs';
+import { novelGateway } from '../worker/novel-gateway.mjs';
 
 const a = 'b-' + 'a'.repeat(32);
 const b = 'b-' + 'b'.repeat(32);
@@ -34,11 +36,104 @@ function fixture() {
     unlinkSync: (path) => files.delete(path),
     mkdirSync: (path) => directories.add(path),
     statSync: (path) => fs.lstatSync(path),
-    readdirSync: () => [],
+    readdirSync(path) {
+      const prefix = path + '/';
+      return [...new Set([...directories, ...files.keys(), ...symlinks])]
+        .filter((name) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))
+        .map((name) => name.slice(prefix.length));
+    },
   };
   const run = (args, id = a) => runPoseTool(fs, db, id, args);
   return { fs, db, files, symlinks, run, writes: () => writes };
 }
+
+test('browser pose saves the real novel snapshot and cannot replace a newer assistant pose', () => {
+  const { fs, db, files, run } = fixture();
+  files.set(
+    root(a) + '/book.json',
+    new TextEncoder().encode(JSON.stringify({ id: a, root: root(a), format: 'novel-harness-book-v1' })),
+  );
+  const browser = (method, body) => makeDocumentService(fs, db, a).run({ kind: 'pose', method, body });
+  const empty = browser('GET');
+  assert.deepEqual(empty, run({ action: 'inspect' }));
+  const pose = validatePose({ label: '手工转头', joints: { head: [10, 20, 0] } }, empty.pose);
+  const errorStatus = (status) => (error) => error.status === status;
+  assert.throws(() => browser('PATCH', { pose }), errorStatus(405));
+  assert.throws(() => browser('PUT', { pose }), errorStatus(400));
+  assert.throws(() => browser('PUT', { pose, expected_revision: 'invalid' }), errorStatus(400));
+  assert.throws(
+    () => browser('PUT', { pose: { ...pose, joints: {} }, expected_revision: null }),
+    errorStatus(400),
+  );
+  assert.throws(
+    () => browser('PUT', { pose: { ...pose, rootYaw: 999 }, expected_revision: null }),
+    errorStatus(400),
+  );
+  const manuallySaved = browser('PUT', { pose, expected_revision: null });
+  assert.equal(manuallySaved.status, 'pose-ready');
+  assert.deepEqual(manuallySaved, run({ action: 'inspect' }));
+  const assistant = run({
+    action: 'patch',
+    expected_revision: manuallySaved.revision,
+    pose: { joints: { head: [15, 60, 0] } },
+  });
+  for (const expected_revision of [null, manuallySaved.revision]) {
+    assert.throws(
+      () => browser('PUT', { pose, expected_revision }),
+      (error) => error.status === 409 && error.extra.currentRevision === assistant.revision,
+    );
+  }
+  assert.deepEqual(browser('GET'), assistant);
+  files.delete(root(a) + '/book.json');
+  assert.throws(() => browser('PUT', { pose, expected_revision: assistant.revision }), errorStatus(409));
+  assert.deepEqual(run({ action: 'inspect' }), assistant);
+});
+
+test('pose gateway restricts GET and PUT to authenticated workspaces', async () => {
+  const url = 'https://novel.example/api/novels/' + a + '/pose';
+  const seen = [];
+  const env = {
+    DSH_EDGE_INSTANCE: {
+      getByName(name) {
+        assert.equal(name, 'owner');
+        return {
+          async fetch(request) {
+            const path = new URL(request.url).pathname;
+            const body = request.method === 'PUT' ? await request.json() : null;
+            seen.push([request.method, path, body]);
+            return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } });
+          },
+        };
+      },
+    },
+  };
+  const native = {
+    fetch(request) {
+      assert.equal(new URL(request.url).pathname, '/api/auth/session');
+      return Response.json({ authenticated: request.headers.get('cookie') === 'owner=fixture' });
+    },
+  };
+  const headers = { cookie: 'owner=fixture', 'content-type': 'application/json' };
+  const create = { pose: neutralPose(), expected_revision: null };
+  const gateway = (request) => novelGateway(request, env, {}, native);
+  assert.equal((await gateway(new Request(url))).status, 401);
+  assert.equal(
+    (await gateway(new Request(url, { method: 'PUT', body: JSON.stringify(create) }))).status,
+    401,
+  );
+  assert.equal((await gateway(new Request(url, { method: 'POST', headers }))).status, 405);
+  const inspected = await gateway(new Request(url, { headers }));
+  assert.equal(inspected.status, 200);
+  assert.equal(inspected.headers.get('cache-control'), 'no-store');
+  assert.equal(
+    (await gateway(new Request(url, { method: 'PUT', headers, body: JSON.stringify(create) }))).status,
+    200,
+  );
+  assert.deepEqual(seen, [
+    ['GET', '/__novel_editor/' + a + '/pose', null],
+    ['PUT', '/__novel_editor/' + a + '/pose', create],
+  ]);
+});
 
 test('pose contract creates independent rig states and rejects out-of-range or unknown joints', () => {
   const neutral = neutralPose();

@@ -154,11 +154,13 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
                   ? BOOTSTRAP_LIMIT
                   : match[2] === 'readingPosition'
                     ? 2048
-                    : match[2] === 'document'
-                      ? REQUEST_LIMIT
-                      : match[2] === 'chapterOrder'
-                        ? 2 * 1024 * 1024
-                        : 1100000;
+                    : match[2] === 'pose'
+                      ? 16384
+                      : match[2] === 'document'
+                        ? REQUEST_LIMIT
+                        : match[2] === 'chapterOrder'
+                          ? 2 * 1024 * 1024
+                          : 1100000;
               if (size > limit) {
                 await reader.cancel();
                 throw new DocumentError(413, '请求过大，原文未修改。');
@@ -309,6 +311,7 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
         ...(kind === 'writingRun'
           ? { action: input.action ?? (url.searchParams.get('id') ? 'get' : 'list') }
           : {}),
+        ...(kind === 'pose' ? { method: request.method, body: input } : {}),
       });
       if (cacheable) {
         // Reads may reconcile native checkpoints. Stamp only after the service

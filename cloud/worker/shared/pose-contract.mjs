@@ -1,4 +1,5 @@
 export const POSE_FORMAT = 'novel-pose-v1';
+export const POSE_FRAMINGS = Object.freeze(['full', 'waist-up']);
 export const POSE_ROOT_LIMITS = Object.freeze(
   [
     [-4, 4],
@@ -107,6 +108,7 @@ export function neutralPose() {
     version: 1,
     root: [0, 0, 0],
     rootYaw: 0,
+    framing: 'full',
     joints: Object.fromEntries(Object.keys(POSE_JOINTS).map((name) => [name, [0, 0, 0]])),
     label: '自然站姿',
     description: '',
@@ -131,7 +133,7 @@ function vector(value, limits, label) {
   return limits.map((range, index) => numberIn(value[index], range, label + '的 ' + 'XYZ'[index] + ' 轴'));
 }
 
-const poseFields = { version: 1, root: 1, rootYaw: 1, joints: 1, label: 1, description: 1 };
+const poseFields = { version: 1, root: 1, rootYaw: 1, framing: 1, joints: 1, label: 1, description: 1 };
 
 // A whole pose has stable ordering, while a partial pose preserves every
 // unspecified property of its base. Each joint change supplies all three axes.
@@ -153,10 +155,13 @@ export function validatePose(value, base = neutralPose()) {
   };
   const label = text('label');
   if (!label) throw new Error('姿势名称不能为空。');
+  const framing = Object.hasOwn(value, 'framing') ? value.framing : (base.framing ?? 'full');
+  if (!POSE_FRAMINGS.includes(framing)) throw new Error('姿势取景无效。');
   return {
     version: 1,
     root: vector(source('root'), POSE_ROOT_LIMITS, '整体位置'),
     rootYaw: numberIn(source('rootYaw'), POSE_ROOT_YAW_LIMIT, '整体水平转向'),
+    framing,
     joints: Object.fromEntries(
       Object.entries(POSE_JOINTS).map(([name, { label, limits }]) => [
         name,

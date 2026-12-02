@@ -1931,9 +1931,48 @@ fieldset.novel-canon-detail {
 .novel-pose-stage p { position: absolute; top: 12px; left: 14px; margin: 0; }
 .novel-pose-help { padding-inline: 14px; margin: 0; font-size: .875em; }
 .novel-pose-dialog button { min-height: 36px; }
+.novel-pose-editor-grid[data-editing] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 35%);
+  gap: 10px;
+  padding-inline: 12px;
+}
+.novel-pose-editor-grid[data-editing] .novel-pose-stage { margin: 0; }
+.novel-pose-edit-panel {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid var(--dsw-alias-border-l3, #3b404a);
+  border-radius: 12px;
+}
+.novel-pose-framing, .novel-pose-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.novel-pose-edit-panel p { margin: 0 0 4px; font-size: .875em; }
+.novel-pose-adjustments { display: grid; gap: 8px; }
+.novel-pose-adjustments__part { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px; }
+.novel-pose-adjustments__axis {
+  display: grid;
+  grid-template-columns: auto minmax(45px, 1fr) minmax(55px, 28%);
+  align-items: center;
+  gap: 6px;
+}
+.novel-pose-adjustments__axis input { width: 100%; min-width: 0; box-sizing: border-box; }
+.novel-pose-adjustments__angle { display: flex; align-items: center; gap: 2px; }
+.novel-pose-adjustments select, .novel-pose-adjustments input[type='number'] {
+  min-height: 30px;
+  border: 1px solid var(--dsw-alias-border-l3, #3b404a);
+  border-radius: 6px;
+  padding-inline: 4px;
+  background: var(--dsw-alias-bg-layer-1, #181a20);
+  color: inherit;
+  font: inherit;
+}
 @media (max-width: 600px) {
   .novel-pose-dialog button { min-height: 42px; }
   .novel-pose-stage { height: min(48dvh, 480px); }
+  .novel-pose-editor-grid[data-editing] { grid-template-columns: minmax(0, 1fr); }
+  .novel-pose-editor-grid[data-editing] .novel-pose-stage { height: min(32dvh, 300px); }
 }
 .novel-gallery-content {
   overflow: auto;

@@ -64,6 +64,8 @@ const patch = model.register({
       name: 'novel_pose',
       input: ({ task, results }) => {
         const previous = JSON.parse(results.get('fixture_' + task.id + '_0').text);
+        assert.equal(previous.pose.joints.head[0], POSE_EXAMPLES[0].joints.head[0] + 8);
+        assert.equal(previous.pose.framing, 'waist-up');
         const [pitch, yaw, roll] = previous.pose.joints.rightShoulder;
         return {
           action: 'patch',
@@ -192,6 +194,22 @@ try {
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
   assert.equal(png.readUInt32BE(16), 1440);
   assert.equal(png.readUInt32BE(20), 1440);
+  await viewer.getByRole('button', { name: '关闭姿势预览' }).click();
+
+  stage = '微调、保存并交给助手';
+  await card('回身招手').getByRole('button', { name: '查看 3D 姿势' }).click();
+  await viewer.getByRole('button', { name: '微调', exact: true }).click();
+  const unedited = await raster();
+  const editPanel = viewer.getByRole('region', { name: '微调姿势' });
+  await editPanel.getByRole('combobox', { name: '部位' }).selectOption('head');
+  const head = editPanel.getByRole('spinbutton', { name: '头 X 轴角度' });
+  await head.fill(String(POSE_EXAMPLES[0].joints.head[0] + 8));
+  await head.press('Enter');
+  await editPanel.getByRole('button', { name: '半身', exact: true }).click();
+  await expect.poll(raster).not.toBe(unedited);
+  await editPanel.getByRole('button', { name: '保存姿势' }).click();
+  await expect(viewer.getByText('已保存为本书姿势，助手可以接着修改。')).toBeVisible();
+  await page.screenshot({ path: join(output, 'manual-adjustment.png') });
   await viewer.getByRole('button', { name: '关闭姿势预览' }).click();
 
   stage = '保留站姿并局部调整';

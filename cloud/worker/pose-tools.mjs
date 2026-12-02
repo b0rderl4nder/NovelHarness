@@ -3,6 +3,7 @@ import { nativeWorkspace } from './native-workspace.mjs';
 import { installNovelTools } from './novel-tools.mjs';
 import {
   POSE_FORMAT,
+  POSE_FRAMINGS,
   POSE_JOINTS,
   POSE_ROOT_LIMITS,
   POSE_ROOT_YAW_LIMIT,
@@ -46,6 +47,11 @@ const poseParameter = {
       description: '[左右,高度,前后] 整体偏移，单位约为米。自然站姿 [0,0,0]。',
     },
     rootYaw: { ...angle(POSE_ROOT_YAW_LIMIT), description: '角色整体绕竖轴转向，正值向角色左侧。' },
+    framing: {
+      type: 'string',
+      enum: POSE_FRAMINGS,
+      description: '取景。full 为全身，waist-up 为腰部以上。只要求改关节时保留原值。',
+    },
     joints: {
       type: 'object',
       properties: Object.fromEntries(
@@ -86,7 +92,7 @@ function assertBookRoot(fs, root) {
   }
 }
 
-function read(fs, path) {
+function read(fs, path, fault) {
   let stat;
   try {
     stat = fs.lstatSync(path);
@@ -95,20 +101,19 @@ function read(fs, path) {
     return { revision: null, pose: neutralPose() };
   }
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink > 1 || stat.size > maxBytes)
-    throw new Error('保存的姿势文件无效，未读取或覆盖。');
+    fault(409, '保存的姿势文件无效，未读取或覆盖。');
   const bytes = fs.readFileSync(path);
-  if (bytes.byteLength !== stat.size) throw new Error('姿势文件已变化，请重新读取。');
+  if (bytes.byteLength !== stat.size) fault(409, '姿势文件已变化，请重新读取。');
   try {
     const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     if (value?.version !== 1) throw new Error('版本错误');
     return { revision: revisionOf(bytes), pose: validatePose(value) };
   } catch {
-    throw new Error('保存的姿势数据损坏，原始文件已保留。');
+    fault(409, '保存的姿势数据损坏，原始文件已保留。');
   }
 }
 
-export function runPoseTool(fs, db, bookId, args) {
-  if (!idPattern.test(bookId)) throw new Error('姿势工具仅适用于小说项目。');
+function executePose(fs, bookId, args, fault) {
   if (
     !args ||
     typeof args !== 'object' ||
@@ -116,43 +121,79 @@ export function runPoseTool(fs, db, bookId, args) {
     !actions.includes(args.action) ||
     Object.keys(args).some((key) => !['action', 'pose', 'expected_revision'].includes(key))
   )
-    throw new Error('姿势工具参数无效。');
+    fault(400, '姿势工具参数无效。');
   const { action, pose, expected_revision: expected } = args;
   const writing = action === 'set' || action === 'patch';
   if (writing ? !pose || !Object.keys(pose).length : pose !== undefined || expected !== undefined)
-    throw new Error('仅设定和调整操作使用姿势数据及版本。');
+    fault(400, '仅设定和调整操作使用姿势数据及版本。');
   if (
     expected !== undefined &&
     expected !== null &&
     (typeof expected !== 'string' || !revisionPattern.test(expected))
   )
-    throw new Error('姿势版本格式错误。');
-  if (action === 'patch' && expected === undefined) throw new Error('调整前先 inspect，并提供当前姿势版本。');
+    fault(400, '姿势版本格式错误。');
+  if (action === 'patch' && expected === undefined) fault(400, '调整前先 inspect，并提供当前姿势版本。');
 
-  const root = '/workspace/novels/' + bookId;
-  const path = root + '/' + POSE_FILE;
+  const path = '/workspace/novels/' + bookId + '/' + POSE_FILE;
+  const before = read(fs, path, fault);
+  const output = { format: POSE_FORMAT, bookId };
+  if (action === 'schema')
+    return {
+      ...output,
+      status: 'pose-schema',
+      revision: before.revision,
+      guide,
+      rootLimits: POSE_ROOT_LIMITS,
+      joints: POSE_JOINTS,
+    };
+  if (!writing) return { ...output, status: before.revision ? 'pose-ready' : 'pose-empty', ...before };
+  if (expected !== undefined && before.revision !== expected)
+    fault(409, '姿势已有其他修改，请重新读取后再调整。', { currentRevision: before.revision });
+  let current;
+  try {
+    current = validatePose(pose, action === 'patch' ? before.pose : neutralPose());
+  } catch (error) {
+    fault(400, error.message);
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(current));
+  const revision = revisionOf(bytes);
+  if (revision !== before.revision) fs.writeFileSync(path, bytes);
+  return { ...output, status: 'pose-ready', revision, pose: current };
+}
+
+function toolFault(_status, message) {
+  throw new Error(message);
+}
+
+export function runPoseTool(fs, db, bookId, args) {
+  if (typeof bookId !== 'string' || !idPattern.test(bookId)) throw new Error('姿势工具仅适用于小说项目。');
   return db.transactionSync(() => {
-    assertBookRoot(fs, root);
-    const before = read(fs, path);
-    const output = { format: POSE_FORMAT, bookId };
-    if (action === 'schema')
-      return {
-        ...output,
-        status: 'pose-schema',
-        revision: before.revision,
-        guide,
-        rootLimits: POSE_ROOT_LIMITS,
-        joints: POSE_JOINTS,
-      };
-    if (!writing) return { ...output, status: before.revision ? 'pose-ready' : 'pose-empty', ...before };
-    if (expected !== undefined && before.revision !== expected)
-      throw new Error('姿势已有其他修改，请 inspect 新版本再调整。');
-    const current = validatePose(pose, action === 'patch' ? before.pose : neutralPose());
-    const bytes = new TextEncoder().encode(JSON.stringify(current));
-    const revision = revisionOf(bytes);
-    if (revision !== before.revision) fs.writeFileSync(path, bytes);
-    return { ...output, status: 'pose-ready', revision, pose: current };
+    assertBookRoot(fs, '/workspace/novels/' + bookId);
+    return executePose(fs, bookId, args, toolFault);
   });
+}
+
+// Called inside the manuscript service's transaction after its book receipt check.
+export function runPoseDocumentOperation(fs, bookId, method, body, fault) {
+  if (method === 'GET') return executePose(fs, bookId, { action: 'inspect' }, fault);
+  if (method !== 'PUT') fault(405, '不支持此请求方式。');
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body) ||
+    Object.keys(body).some((key) => key !== 'pose' && key !== 'expected_revision') ||
+    !Object.hasOwn(body, 'expected_revision') ||
+    body.expected_revision === undefined
+  )
+    fault(400, '保存时必须提供读取到的姿势版本。');
+  const { pose } = body;
+  if (
+    pose?.version !== 1 ||
+    !['root', 'rootYaw', 'joints', 'label', 'description'].every((key) => Object.hasOwn(pose, key)) ||
+    Object.keys(pose.joints ?? {}).length !== Object.keys(POSE_JOINTS).length
+  )
+    fault(400, '请提交完整的姿势。');
+  return executePose(fs, bookId, { action: 'set', pose, expected_revision: body.expected_revision }, fault);
 }
 
 export function installPoseTools(instance) {
@@ -160,7 +201,7 @@ export function installPoseTools(instance) {
     {
       name: 'novel_pose',
       description:
-        '把作者描述的动作或上传的姿势参考图摆成可旋转、可截图的 3D 人台。用 schema 查看坐标和关节范围，用 set 交付完整动作。从已摆好的姿势继续调整时 inspect，再用 patch 保留其余关节。分析参考图时先按正常方式理解原图，并依据人物自身左右摆姿势。本工具会返回可直接在对话里查看的 3D 预览。',
+        '把作者描述的动作或上传的姿势参考图摆成可旋转、可截图的 3D 人台。用 schema 查看坐标和关节范围，用 set 交付完整动作。半身像可设置 framing=waist-up，用人物整体转向和上身、头部的局部转动表现侧身和回眸。从已摆好的姿势继续调整时 inspect，再用 patch 保留其余关节和取景。分析参考图时先理解原图，依据人物自身左右摆姿势。本工具会返回可直接在对话里查看的 3D 预览。',
       parameters: {
         type: 'object',
         properties: {

@@ -54,8 +54,14 @@ function cameraOf(scene, azimuth, elevation, zoom, width, height) {
   const low = Math.min(...scene.meshes.map((part) => part.origin[1] - Math.max(...part.radii)));
   const high = Math.max(...scene.meshes.map((part) => part.origin[1] + Math.max(...part.radii)));
   const midpoint = (Math.max(-0.2, low) + high) / 2;
-  const target = [scene.pose.root[0], midpoint, scene.pose.root[2]];
-  const distance = 3.35 / zoom;
+  const waistUp = scene.pose.framing === 'waist-up';
+  const pelvis = scene.joints.pelvis.origin;
+  const neck = scene.joints.neck.origin;
+  const upperHeight = Math.max(0.56, high - pelvis[1]);
+  const target = waistUp
+    ? [(neck[0] + pelvis[0]) / 2, high - upperHeight / 2, (neck[2] + pelvis[2]) / 2]
+    : [scene.pose.root[0], midpoint, scene.pose.root[2]];
+  const distance = (waistUp ? upperHeight * 1.65 : 3.35) / zoom;
   const eye = add(
     target,
     scale(
@@ -122,7 +128,7 @@ function paintFloor(ctx, project, pose, scale) {
   }
 }
 
-function render(ctx, scene, azimuth, elevation, zoom, skeleton) {
+function render(ctx, scene, azimuth, elevation, zoom, skeleton, selection) {
   const { width, height } = ctx.canvas;
   const { eye, project, depth } = cameraOf(scene, azimuth, elevation, zoom, width, height);
   const pixel = Math.max(0.75, Math.min(width, height) / 550);
@@ -175,32 +181,41 @@ function render(ctx, scene, azimuth, elevation, zoom, skeleton) {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  if (!skeleton) return;
-
-  ctx.lineWidth = 2.15 * pixel;
-  ctx.strokeStyle = '#9de8e6';
-  ctx.lineCap = 'round';
-  for (const bone of scene.bones) {
-    const [from, to] = bone.map(project);
-    if (!from || !to) continue;
-    ctx.beginPath();
-    ctx.moveTo(...from);
-    ctx.lineTo(...to);
-    ctx.stroke();
+  if (skeleton) {
+    ctx.lineWidth = 2.15 * pixel;
+    ctx.strokeStyle = '#9de8e6';
+    ctx.lineCap = 'round';
+    for (const bone of scene.bones) {
+      const [from, to] = bone.map(project);
+      if (!from || !to) continue;
+      ctx.beginPath();
+      ctx.moveTo(...from);
+      ctx.lineTo(...to);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#fcddac';
+    for (const joint of Object.values(scene.joints)) {
+      const point = project(joint.origin);
+      if (!point) continue;
+      ctx.beginPath();
+      ctx.arc(...point, 3.2 * pixel, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
-  ctx.fillStyle = '#fcddac';
-  for (const joint of Object.values(scene.joints)) {
-    const point = project(joint.origin);
-    if (!point) continue;
+  if (selection && scene.joints[selection]) {
+    const center = project(scene.joints[selection].origin);
+    if (!center) return;
     ctx.beginPath();
-    ctx.arc(...point, 3.2 * pixel, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(...center, 7 * pixel, 0, Math.PI * 2);
+    ctx.lineWidth = 2 * pixel;
+    ctx.strokeStyle = '#ffd183';
+    ctx.stroke();
   }
 }
 
 export function createPoseRenderer(
   canvas,
-  { pose = POSE_EXAMPLES[0], view = 'three-quarter', onChange } = {},
+  { pose = POSE_EXAMPLES[0], view = 'three-quarter', onChange, onPickJoint } = {},
 ) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('浏览器无法创建姿势画布。');
@@ -208,9 +223,11 @@ export function createPoseRenderer(
   let scene = poseScene(pose),
     zoom = 1,
     skeleton = false,
+    selection = null,
     frame = 0,
     disposed = false;
   const pointers = new Map();
+  let tap;
   function draw() {
     frame = 0;
     const density = Math.min(devicePixelRatio || 1, 2);
@@ -219,7 +236,7 @@ export function createPoseRenderer(
     if (!width || !height) return;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
-    render(ctx, scene, azimuth, elevation, zoom, skeleton);
+    render(ctx, scene, azimuth, elevation, zoom, skeleton, selection);
   }
   function schedule() {
     if (!disposed && !frame) frame = requestAnimationFrame(draw);
@@ -238,6 +255,7 @@ export function createPoseRenderer(
   function pointerDown(event) {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (pointers.size >= 2) return;
+    tap = pointers.size ? null : { id: event.pointerId, x: event.clientX, y: event.clientY };
     canvas.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, [event.clientX, event.clientY, 0]);
   }
@@ -246,6 +264,7 @@ export function createPoseRenderer(
     if (!previous) return;
     const current = [event.clientX, event.clientY, 0];
     pointers.set(event.pointerId, current);
+    if (tap && Math.hypot(current[0] - tap.x, current[1] - tap.y) > 5) tap = null;
     if (pointers.size === 1) orbit(current[0] - previous[0], current[1] - previous[1]);
     else {
       const other = [...pointers.entries()].find(([id]) => id !== event.pointerId)[1];
@@ -255,6 +274,26 @@ export function createPoseRenderer(
     }
   }
   const dropPointer = (event) => pointers.delete(event.pointerId);
+  function pickPointer(event) {
+    dropPointer(event);
+    if (!selection || !tap || tap.id !== event.pointerId || !onPickJoint) return;
+    tap = null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = ((event.clientX - rect.left) * canvas.width) / rect.width;
+    const y = ((event.clientY - rect.top) * canvas.height) / rect.height;
+    const { depth, project } = cameraOf(scene, azimuth, elevation, zoom, canvas.width, canvas.height);
+    const radius = (20 * canvas.width) / rect.width;
+    const hit = Object.entries(scene.joints)
+      .flatMap(([name, joint]) => {
+        const point = project(joint.origin);
+        if (!point) return [];
+        const distance = Math.hypot(point[0] - x, point[1] - y);
+        return distance <= radius ? [{ name, distance, depth: depth(joint.origin) }] : [];
+      })
+      .sort((a, b) => a.distance - b.distance || a.depth - b.depth)[0];
+    if (hit) onPickJoint(hit.name);
+  }
   function wheel(event) {
     event.preventDefault();
     const delta = event.deltaY * (event.deltaMode === 1 ? 12 : event.deltaMode === 2 ? 100 : 1);
@@ -292,7 +331,8 @@ export function createPoseRenderer(
   const options = { signal: controller.signal };
   canvas.addEventListener('pointerdown', pointerDown, options);
   canvas.addEventListener('pointermove', pointerMove, options);
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture'])
+  canvas.addEventListener('pointerup', pickPointer, options);
+  for (const event of ['pointercancel', 'lostpointercapture'])
     canvas.addEventListener(event, dropPointer, options);
   canvas.addEventListener('wheel', wheel, { ...options, passive: false });
   canvas.addEventListener('keydown', keydown, options);
@@ -311,6 +351,10 @@ export function createPoseRenderer(
     },
     setSkeleton(enabled) {
       skeleton = !!enabled;
+      schedule();
+    },
+    setJointSelection(joint) {
+      selection = joint;
       schedule();
     },
     resetCamera() {

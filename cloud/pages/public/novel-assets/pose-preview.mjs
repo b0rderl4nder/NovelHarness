@@ -1,6 +1,6 @@
 import { queuePoseScreenshot } from './pose-attachment.mjs';
 import { createPoseAdjustments } from './pose-adjustments.mjs';
-import { POSE_FORMAT, validatePose } from '../../../worker/shared/pose-contract.mjs';
+import { POSE_FIGURES, POSE_FORMAT, validatePose } from '../../../worker/shared/pose-contract.mjs';
 
 const views = [
   ['three-quarter', '斜侧'],
@@ -35,17 +35,19 @@ export function createPoseCard(React) {
     const captureOwner = React.useRef(null);
     const requestOwner = React.useRef(null);
     const [base, setBase] = React.useState(snapshot);
-    const [pose, setPose] = React.useState(snapshot.pose);
+    const [pose, setPose] = React.useState(() => validatePose(snapshot.pose));
     const [latest, setLatest] = React.useState(null);
     const [editing, setEditing] = React.useState(false);
     const [joint, setJoint] = React.useState('head');
-    const [ready, setReady] = React.useState(false);
+    const [figureState, setFigureState] = React.useState('loading');
+    const [supportedJoints, setSupportedJoints] = React.useState(null);
     const [view, setView] = React.useState('three-quarter');
     const [skeleton, setSkeleton] = React.useState(false);
     const [status, setStatus] = React.useState('');
     const [working, setWorking] = React.useState(false);
     const [checking, setChecking] = React.useState(false);
-    const dirty = JSON.stringify(pose) !== JSON.stringify(base.pose);
+    const ready = figureState === 'ready';
+    const dirty = JSON.stringify(pose) !== JSON.stringify(validatePose(base.pose));
     const current = !!latest && latest.revision === base.revision;
     React.useLayoutEffect(() => {
       dialog.current.showModal();
@@ -59,11 +61,17 @@ export function createPoseCard(React) {
             pose,
             onChange: () => setView(null),
             onPickJoint: setJoint,
+            onFigureState(state, names) {
+              setFigureState(state);
+              if (names) {
+                setSupportedJoints(names);
+                setJoint((name) => (name === 'rootYaw' || names.includes(name) ? name : 'head'));
+              }
+            },
           });
-          setReady(true);
         })
         .catch(() => {
-          if (active) setStatus('暂时无法加载 3D 预览。关闭后可以重新打开。');
+          if (active) setFigureState('error');
         });
       return () => {
         active = false;
@@ -78,8 +86,9 @@ export function createPoseCard(React) {
     }, [ready, editing, joint]);
 
     function changePose(next) {
-      setPose(next);
-      renderer.current?.setPose(next);
+      const normalized = validatePose(next);
+      setPose(normalized);
+      renderer.current?.setPose(normalized);
     }
 
     async function requestPose(signal, submitted) {
@@ -220,7 +229,18 @@ export function createPoseCard(React) {
               tabIndex: 0,
               'aria-label': pose.description || '可旋转的人体姿势',
             }),
-            !ready && !status ? h('p', { role: 'status' }, '正在加载预览…') : null,
+            figureState === 'loading' ? h('p', { role: 'status' }, '正在加载素体…') : null,
+            figureState === 'error'
+              ? h(
+                  'p',
+                  { role: 'status' },
+                  '暂时无法显示素体。',
+                  ' ',
+                  renderer.current
+                    ? h('button', { type: 'button', onClick: () => renderer.current?.reloadFigure() }, '重试')
+                    : '请关闭后重新打开。',
+                )
+              : null,
           ),
           editing
             ? h(
@@ -249,9 +269,10 @@ export function createPoseCard(React) {
                 h(Adjustments, {
                   pose,
                   onChange: changePose,
-                  disabled: working,
+                  disabled: working || !ready,
                   joint,
                   onJointChange: setJoint,
+                  supportedJoints,
                 }),
                 h(
                   'div',
@@ -265,7 +286,7 @@ export function createPoseCard(React) {
                     'button',
                     {
                       type: 'button',
-                      disabled: !dirty || !current || checking || working,
+                      disabled: !ready || !dirty || !current || checking || working,
                       onClick: savePose,
                     },
                     '保存姿势',
@@ -306,6 +327,22 @@ export function createPoseCard(React) {
         h(
           'nav',
           { 'aria-label': '姿势视角' },
+          h(
+            'label',
+            { className: 'novel-pose-figure' },
+            '素体',
+            h(
+              'select',
+              {
+                value: pose.figure,
+                disabled: working || !renderer.current,
+                onChange: (event) => changePose({ ...pose, figure: event.target.value }),
+              },
+              ...Object.entries(POSE_FIGURES).map(([value, label]) =>
+                h('option', { value, key: value }, label),
+              ),
+            ),
+          ),
           ...views.map(([key, label]) =>
             h(
               'button',

@@ -1,9 +1,10 @@
 // End-to-end pose review using the prepared candidate and the official DSH
 // browser session. Every provider call is served by the loopback fixture.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, expect } from '@playwright/test';
 import { loadDeploymentConfig } from '../selfhost/config.mjs';
 import { makeBookBundle } from '../pages/public/novel-assets/bundle.mjs';
@@ -18,7 +19,35 @@ assert(JSON.parse(await readFile(join(runtimeDirectory, '.anonymous-host.json'),
 await mkdir(output, { recursive: true });
 process.chdir(runtimeDirectory);
 const scope = resolve('data/official-validation/integration');
-const state = await mkdtemp(join(scope, 'pose-review-'));
+const fixtureStateFlag = process.argv.indexOf('--fixture-state');
+const state =
+  fixtureStateFlag === -1
+    ? await mkdtemp(join(scope, 'pose-review-'))
+    : resolve(process.argv[fixtureStateFlag + 1]);
+assert.equal(dirname(state), scope);
+if (process.platform === 'win32' && !serve && fixtureStateFlag === -1) {
+  // Windows keeps the native DSH module loaded until its owning process exits.
+  // Run the fixture there, then remove the fixture from the launcher.
+  const child = spawn(
+    process.execPath,
+    [...process.execArgv, fileURLToPath(import.meta.url), '--fixture-state', state],
+    {
+      windowsHide: true,
+      stdio: 'inherit',
+      env: { ...process.env, NOVEL_RUNTIME_DIR: runtimeDirectory, NOVEL_POSE_OUTPUT: output },
+    },
+  );
+  let code;
+  try {
+    code = await new Promise((resolveExit, reject) => {
+      child.once('error', reject);
+      child.once('exit', (status) => resolveExit(status ?? 1));
+    });
+  } finally {
+    await rm(state, { recursive: true, force: true, maxRetries: 3 });
+  }
+  process.exit(code);
+}
 const home = join(state, 'home');
 const sqlite = join(state, 'main.sqlite');
 const [{ startOfficialNovel }, { startNovelWeb }, { createEmptyNovelStorage }, { bootstrapBook }] =
@@ -66,6 +95,7 @@ const patch = model.register({
         const previous = JSON.parse(results.get('fixture_' + task.id + '_0').text);
         assert.equal(previous.pose.joints.head[0], POSE_EXAMPLES[0].joints.head[0] + 8);
         assert.equal(previous.pose.framing, 'waist-up');
+        assert.equal(previous.pose.figure, 'realistic-adult-female');
         const [pitch, yaw, roll] = previous.pose.joints.rightShoulder;
         return {
           action: 'patch',
@@ -122,7 +152,12 @@ try {
     ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
       ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH }
       : {}),
-    args: ['--disable-background-networking', '--disable-extensions', '--js-flags=--max-old-space-size=192'],
+    args: [
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--enable-unsafe-swiftshader',
+      '--js-flags=--max-old-space-size=192',
+    ],
   });
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'zh-CN' });
   await context.route('**/*', (route) => {
@@ -155,7 +190,8 @@ try {
   await page.goto(web.origin + '/?novel=' + book.manifest.id, { waitUntil: 'commit' });
   await page.locator('.novel-manuscript').waitFor();
   const composer = page.locator('.novel-author-input [contenteditable="true"]:not(.cm-content)');
-  if (!(await composer.isVisible())) await page.getByRole('button', { name: '创作助手', exact: true }).click();
+  if (!(await composer.isVisible()))
+    await page.getByRole('button', { name: '创作助手', exact: true }).click();
   async function send(text) {
     await composer.fill(text);
     await composer.press('Enter');
@@ -174,6 +210,35 @@ try {
   const raster = () => canvas.evaluate((element) => element.toDataURL());
   await expect(viewer.getByRole('button', { name: '下载截图' })).toBeEnabled();
   await page.screenshot({ path: join(output, 'preview-desktop.png') });
+  const figures = viewer.getByRole('combobox', { name: '素体' });
+  for (const [value, filename] of [
+    ['realistic-child-male', 'pose-child-male.glb'],
+    ['realistic-child-female', 'pose-child-female.glb'],
+    ['anime-adult-male', 'pose-anime-adult-male.glb'],
+    ['anime-adult-female', 'pose-anime-adult-female.glb'],
+    ['anime-child-neutral', 'pose-anime-child-neutral.glb'],
+  ]) {
+    stage = '加载并核对素体 ' + value;
+    const modelResponse = page.waitForResponse((response) => response.url().endsWith('/' + filename));
+    await figures.selectOption(value);
+    const asset = await modelResponse;
+    assert.equal(asset.status(), 200);
+    assert.equal(asset.headers()['content-type'], 'model/gltf-binary');
+    await expect(viewer.getByRole('button', { name: '下载截图' })).toBeEnabled();
+    await canvas.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    await page.screenshot({ path: join(output, 'preview-' + value + '.png') });
+    if (value === 'anime-child-neutral') {
+      await viewer.getByRole('button', { name: '微调', exact: true }).click();
+      const parts = viewer.getByRole('combobox', { name: '部位' });
+      await expect(parts.getByRole('option', { name: '腰' })).toHaveCount(1);
+      await expect(parts.getByRole('option', { name: '胸' })).toHaveCount(0);
+      await viewer.getByRole('button', { name: '微调', exact: true }).click();
+    }
+  }
+  await figures.selectOption('realistic-adult-male');
+  await expect(viewer.getByRole('button', { name: '下载截图' })).toBeEnabled();
   stage = '旋转、切换视角并导出 PNG';
   const before = await raster();
   await viewer.getByRole('button', { name: '侧面', exact: true }).click();
@@ -198,8 +263,15 @@ try {
 
   stage = '微调、保存并交给助手';
   await card('回身招手').getByRole('button', { name: '查看 3D 姿势' }).click();
+  await expect(viewer.getByRole('button', { name: '微调', exact: true })).toBeEnabled();
   await viewer.getByRole('button', { name: '微调', exact: true }).click();
   const unedited = await raster();
+  const requested = page.waitForResponse((response) => response.url().endsWith('/pose-adult-female.glb'));
+  await figures.selectOption('realistic-adult-female');
+  const femaleModel = await requested;
+  assert.equal(femaleModel.status(), 200);
+  assert.equal(femaleModel.headers()['content-type'], 'model/gltf-binary');
+  await expect(viewer.getByRole('button', { name: '下载截图' })).toBeEnabled();
   const editPanel = viewer.getByRole('region', { name: '微调姿势' });
   await editPanel.getByRole('combobox', { name: '部位' }).selectOption('head');
   const head = editPanel.getByRole('spinbutton', { name: '头 X 轴角度' });
@@ -212,6 +284,19 @@ try {
   await page.screenshot({ path: join(output, 'manual-adjustment.png') });
   await viewer.getByRole('button', { name: '关闭姿势预览' }).click();
 
+  stage = '刷新后载入已保存的体型和角度';
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.novel-manuscript').waitFor();
+  if (!(await composer.isVisible()))
+    await page.getByRole('button', { name: '创作助手', exact: true }).click();
+  await card('回身招手').getByRole('button', { name: '查看 3D 姿势' }).click();
+  await expect(viewer.getByRole('button', { name: '微调', exact: true })).toBeEnabled();
+  await viewer.getByRole('button', { name: '微调', exact: true }).click();
+  await editPanel.getByRole('button', { name: '载入当前姿势' }).click();
+  await expect(figures).toHaveValue('realistic-adult-female');
+  await expect(head).toHaveValue(String(POSE_EXAMPLES[0].joints.head[0] + 8));
+  await viewer.getByRole('button', { name: '关闭姿势预览' }).click();
+
   stage = '保留站姿并局部调整';
   await send(followup);
   await page.getByText(patch.finalText, { exact: true }).waitFor();
@@ -219,9 +304,13 @@ try {
   await card('放低右手').getByRole('button', { name: '查看 3D 姿势' }).waitFor();
   stage = '回传 PNG 到原生对话';
   await composer.fill(imagePrompt);
-  await card('回身招手').getByRole('button', { name: '查看 3D 姿势' }).click();
-  await viewer.getByRole('button', { name: '截图加入对话' }).click();
-  await expect(viewer).toBeHidden();
+  await card('放低右手').getByRole('button', { name: '查看 3D 姿势' }).click();
+  const currentViewer = page.getByRole('dialog', { name: '放低右手' });
+  await expect(currentViewer.getByRole('combobox', { name: '素体' })).toHaveValue('realistic-adult-female');
+  const attach = currentViewer.getByRole('button', { name: '截图加入对话' });
+  await expect(attach).toBeEnabled();
+  await attach.click();
+  await expect(currentViewer).toBeHidden();
   await expect(composer).toHaveText(imagePrompt);
   await expect(page.locator('.novel-author-input img[src^="blob:"]')).toHaveCount(1);
   await composer.press('Enter');
@@ -243,6 +332,7 @@ try {
     pin,
     syntheticModel: true,
     imageReceived: suppliedImage,
+    figureSelectedAndSaved: 'realistic-adult-female',
     samplePrompts: [first, followup, compare],
   };
   await writeFile(join(output, 'verification.json'), JSON.stringify(report, null, 2) + '\n');
@@ -268,7 +358,7 @@ try {
   await app?.shutdown.shutdown(0);
   await model.close();
   app?.storage.close();
-  if (!serving) {
+  if (!serving && fixtureStateFlag === -1) {
     assert.equal(dirname(state), scope);
     await rm(state, { recursive: true, force: true });
   }

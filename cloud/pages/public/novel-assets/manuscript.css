@@ -1917,6 +1917,17 @@ fieldset.novel-canon-detail {
 .novel-pose-dialog-body header h2 { min-width: 0; overflow-wrap: anywhere; }
 .novel-pose-dialog-body nav,
 .novel-pose-dialog-body footer { flex-wrap: wrap; }
+.novel-pose-figure { display: inline-flex; align-items: center; gap: 6px; }
+.novel-pose-figure select {
+  min-height: 36px;
+  max-width: 100%;
+  border: 1px solid var(--novel-border, #566078);
+  border-radius: 7px;
+  background: var(--novel-panel, #20252d);
+  padding: 4px 8px;
+  color: inherit;
+  font: inherit;
+}
 .novel-pose-stage {
   position: relative;
   margin: 0 12px;

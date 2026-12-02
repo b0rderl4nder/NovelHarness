@@ -217,6 +217,20 @@ test('pose file refuses links and corrupt contents without replacing saved bytes
   assert.equal(writes(), 0);
 });
 
+test('the pose tool discloses the fixed chibi joints and rejects an invisible independent adjustment', () => {
+  const { run, writes } = fixture();
+  const pose = {
+    figure: 'anime-child-neutral',
+    joints: { chest: [12, 0, 0] },
+  };
+  assert.deepEqual(run({ action: 'schema' }).fixedJointsByFigure[pose.figure], ['pelvis', 'chest']);
+  assert.throws(() => run({ action: 'set', pose }), /请调整 spine/);
+  assert.equal(writes(), 0);
+  const saved = run({ action: 'set', pose: { figure: pose.figure, joints: { spine: [12, 0, 0] } } });
+  assert.deepEqual(saved.pose.joints.spine, [12, 0, 0]);
+  assert.equal(saved.pose.figure, pose.figure);
+});
+
 test('native Agent exposes novel_pose only in a novel and preserves tool result snapshots', async () => {
   const { fs, db, writes } = fixture();
   let cwd = '/workspace';

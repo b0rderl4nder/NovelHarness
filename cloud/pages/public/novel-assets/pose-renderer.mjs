@@ -1,15 +1,4 @@
-import {
-  add,
-  cross,
-  dot,
-  poseScene,
-  POSE_EXAMPLES,
-  rotate,
-  scale,
-  subtract,
-  transform,
-  unit,
-} from './pose-rig.mjs';
+import { add, cross, dot, poseScene, POSE_EXAMPLES, scale, subtract, unit } from './pose-rig.mjs';
 
 const angles = {
   front: [0, 0.09],
@@ -19,49 +8,38 @@ const angles = {
 };
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const vertical = [0, 1, 0];
-const light = unit([-0.7, 1.4, 1.25]);
-const fillLight = unit([1, 0.45, -0.45]);
 const sky = '#111924',
   charcoal = '#243141';
 
-function ellipsoidFaces(segments, rings) {
-  function vertex(latitude, longitude) {
-    const colatitude = (latitude * Math.PI) / rings,
-      azimuth = (longitude * 2 * Math.PI) / segments;
-    const radius = Math.sin(colatitude);
-    return [radius * Math.cos(azimuth), Math.cos(colatitude), radius * Math.sin(azimuth)];
-  }
-  const faces = [];
-  for (let row = 0; row < rings; row++) {
-    for (let cell = 0; cell < segments; cell++) {
-      const points = [
-        vertex(row, cell),
-        vertex(row + 1, cell),
-        vertex(row + 1, cell + 1),
-        vertex(row, cell + 1),
-      ];
-      if (row === 0) points.pop();
-      if (row === rings - 1) points.splice(1, 1);
-      faces.push({ points, center: scale(points.reduce(add), 1 / points.length) });
-    }
-  }
-  return faces;
-}
-const bodyFaces = ellipsoidFaces(20, 13),
-  detailFaces = ellipsoidFaces(10, 7);
+const skeletonLinks = [
+  ['pelvis', 'spine'],
+  ['spine', 'chest'],
+  ['chest', 'neck'],
+  ['neck', 'head'],
+  ...['left', 'right'].flatMap((side) => [
+    ['chest', side + 'Shoulder'],
+    [side + 'Shoulder', side + 'Elbow'],
+    [side + 'Elbow', side + 'Wrist'],
+    ['pelvis', side + 'Hip'],
+    [side + 'Hip', side + 'Knee'],
+    [side + 'Knee', side + 'Ankle'],
+  ]),
+];
 
 function cameraOf(scene, azimuth, elevation, zoom, width, height) {
-  const low = Math.min(...scene.meshes.map((part) => part.origin[1] - Math.max(...part.radii)));
-  const high = Math.max(...scene.meshes.map((part) => part.origin[1] + Math.max(...part.radii)));
-  const midpoint = (Math.max(-0.2, low) + high) / 2;
+  const low = scene.bounds?.min.y ?? 0;
+  const high = scene.bounds?.max.y ?? 1.7;
+  const midpoint = (low + high) / 2;
   const waistUp = scene.pose.framing === 'waist-up';
   const pelvis = scene.joints.pelvis.origin;
   const neck = scene.joints.neck.origin;
-  const upperHeight = Math.max(0.56, high - pelvis[1]);
+  const upperHeight = Math.max(0.24, high - pelvis[1]);
   const target = waistUp
     ? [(neck[0] + pelvis[0]) / 2, high - upperHeight / 2, (neck[2] + pelvis[2]) / 2]
     : [scene.pose.root[0], midpoint, scene.pose.root[2]];
-  const distance = (waistUp ? upperHeight * 1.65 : 3.35) / zoom;
+  const aspectCompensation = Math.max(1, Math.min(1.8, height / width));
+  const distance =
+    ((waistUp ? upperHeight * 1.9 : Math.max(high - low, 0.65) * 1.92) * aspectCompensation) / zoom;
   const eye = add(
     target,
     scale(
@@ -80,7 +58,7 @@ function cameraOf(scene, azimuth, elevation, zoom, width, height) {
     if (z <= 0.09) return null;
     return [width / 2 + (dot(relative, right) * focal) / z, height / 2 - (dot(relative, up) * focal) / z];
   };
-  return { eye, depth, project };
+  return { eye, depth, project, target, focal };
 }
 
 function polygon(ctx, points) {
@@ -128,9 +106,10 @@ function paintFloor(ctx, project, pose, scale) {
   }
 }
 
-function render(ctx, scene, azimuth, elevation, zoom, skeleton, selection) {
+function render(ctx, scene, azimuth, elevation, zoom, skeleton, selection, mesh) {
   const { width, height } = ctx.canvas;
-  const { eye, project, depth } = cameraOf(scene, azimuth, elevation, zoom, width, height);
+  const camera = cameraOf(scene, azimuth, elevation, zoom, width, height);
+  const { project } = camera;
   const pixel = Math.max(0.75, Math.min(width, height) / 550);
   const background = ctx.createRadialGradient(
     width / 2,
@@ -146,40 +125,8 @@ function render(ctx, scene, azimuth, elevation, zoom, skeleton, selection) {
   ctx.fillRect(0, 0, width, height);
   paintFloor(ctx, project, scene.pose, pixel);
 
-  const faces = [];
-  for (const part of scene.meshes) {
-    const local = (point) => point.map((coord, axis) => coord * part.radii[axis]);
-    const away = unit(subtract(eye, part.origin));
-    const mesh = part.detail ? detailFaces : bodyFaces;
-    for (const face of mesh) {
-      const normal = unit(
-        rotate(
-          part.matrix,
-          face.center.map((coord, axis) => coord / part.radii[axis]),
-        ),
-      );
-      if (dot(normal, away) < -0.025) continue;
-      const points = face.points.map((point) => project(transform(part, local(point))));
-      if (points.some((point) => !point)) continue;
-      const shade = 0.43 + 0.51 * Math.max(0, dot(normal, light)) + 0.2 * Math.max(0, dot(normal, fillLight));
-      const rgb = part.color.map((channel) => Math.round(Math.min(255, channel * shade + 9)));
-      faces.push({
-        points,
-        rgb: 'rgb(' + rgb.join(',') + ')',
-        depth: depth(transform(part, local(face.center))),
-      });
-    }
-  }
-  faces.sort((a, b) => b.depth - a.depth);
   if (skeleton) ctx.globalAlpha = 0.29;
-  for (const face of faces) {
-    polygon(ctx, face.points);
-    ctx.fillStyle = face.rgb;
-    ctx.fill();
-    ctx.lineWidth = 0.68;
-    ctx.strokeStyle = face.rgb;
-    ctx.stroke();
-  }
+  const figureDrawn = mesh?.draw(ctx, camera) ?? false;
   ctx.globalAlpha = 1;
   if (skeleton) {
     ctx.lineWidth = 2.15 * pixel;
@@ -204,18 +151,19 @@ function render(ctx, scene, azimuth, elevation, zoom, skeleton, selection) {
   }
   if (selection && scene.joints[selection]) {
     const center = project(scene.joints[selection].origin);
-    if (!center) return;
+    if (!center) return figureDrawn;
     ctx.beginPath();
     ctx.arc(...center, 7 * pixel, 0, Math.PI * 2);
     ctx.lineWidth = 2 * pixel;
     ctx.strokeStyle = '#ffd183';
     ctx.stroke();
   }
+  return figureDrawn;
 }
 
 export function createPoseRenderer(
   canvas,
-  { pose = POSE_EXAMPLES[0], view = 'three-quarter', onChange, onPickJoint } = {},
+  { pose = POSE_EXAMPLES[0], view = 'three-quarter', onChange, onPickJoint, onFigureState } = {},
 ) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('浏览器无法创建姿势画布。');
@@ -228,6 +176,76 @@ export function createPoseRenderer(
     disposed = false;
   const pointers = new Map();
   let tap;
+  let mesh, loadedFigure, pendingFigure, figureRequest;
+  function updateScene() {
+    const model = mesh?.update(pose);
+    if (!model) return;
+    const joints = Object.fromEntries(
+      Object.entries(model.joints).map(([name, point]) => [name, { origin: point.toArray() }]),
+    );
+    scene = {
+      pose: model.pose,
+      bounds: model.bounds,
+      joints,
+      bones: skeletonLinks.map(([a, b]) => [joints[a].origin, joints[b].origin]),
+      supportedJoints: mesh.supportedJoints,
+    };
+  }
+  function syncFigure() {
+    const figure = pose.figure ?? scene.pose.figure;
+    if (loadedFigure === figure) {
+      updateScene();
+      schedule();
+      return;
+    }
+    if (pendingFigure === figure) return;
+    figureRequest?.abort();
+    const owner = new AbortController();
+    figureRequest = owner;
+    pendingFigure = figure;
+    loadedFigure = undefined;
+    mesh?.clear();
+    scene = poseScene(pose);
+    onFigureState?.('loading');
+    schedule();
+    import('./pose-mesh-renderer.mjs')
+      .then(async ({ createPoseMeshRenderer }) => {
+        owner.signal.throwIfAborted();
+        if (!mesh) {
+          const next = createPoseMeshRenderer({
+            onContextLost() {
+              if (disposed || mesh !== next) return;
+              figureRequest?.abort();
+              pendingFigure = undefined;
+              loadedFigure = undefined;
+              mesh = undefined;
+              next.dispose();
+              scene = poseScene(pose);
+              onFigureState?.('error');
+              schedule();
+            },
+          });
+          mesh = next;
+        }
+        await mesh.load(figure, owner.signal);
+        owner.signal.throwIfAborted();
+        updateScene();
+        loadedFigure = figure;
+        onFigureState?.('ready', scene.supportedJoints);
+      })
+      .catch(() => {
+        if (!owner.signal.aborted) {
+          mesh?.clear();
+          onFigureState?.('error');
+        }
+      })
+      .finally(() => {
+        if (figureRequest === owner) {
+          pendingFigure = undefined;
+          schedule();
+        }
+      });
+  }
   function draw() {
     frame = 0;
     const density = Math.min(devicePixelRatio || 1, 2);
@@ -236,7 +254,7 @@ export function createPoseRenderer(
     if (!width || !height) return;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
-    render(ctx, scene, azimuth, elevation, zoom, skeleton, selection);
+    render(ctx, scene, azimuth, elevation, zoom, skeleton, selection, mesh);
   }
   function schedule() {
     if (!disposed && !frame) frame = requestAnimationFrame(draw);
@@ -286,6 +304,7 @@ export function createPoseRenderer(
     const radius = (20 * canvas.width) / rect.width;
     const hit = Object.entries(scene.joints)
       .flatMap(([name, joint]) => {
+        if (scene.supportedJoints && !scene.supportedJoints.includes(name)) return [];
         const point = project(joint.origin);
         if (!point) return [];
         const distance = Math.hypot(point[0] - x, point[1] - y);
@@ -338,12 +357,13 @@ export function createPoseRenderer(
   canvas.addEventListener('keydown', keydown, options);
   const observer = new ResizeObserver(schedule);
   observer.observe(canvas);
-  schedule();
+  syncFigure();
   return {
     setPose(next) {
-      scene = poseScene(next);
-      schedule();
+      pose = next;
+      syncFigure();
     },
+    reloadFigure: syncFigure,
     setView(next) {
       if (!Object.hasOwn(angles, next)) throw new Error('预览视角无效。');
       [azimuth, elevation] = angles[next];
@@ -363,12 +383,14 @@ export function createPoseRenderer(
       schedule();
     },
     capture({ width = 1440, height = 1440 } = {}) {
+      if (!loadedFigure) return Promise.reject(new Error('请等素体加载完成后截图。'));
       const image = document.createElement('canvas');
       image.width = clamp(Math.round(width), 256, 2048);
       image.height = clamp(Math.round(height), 256, 2048);
       const output = image.getContext('2d', { alpha: false });
       if (!output) return Promise.reject(new Error('无法建立截图画布。'));
-      render(output, scene, azimuth, elevation, zoom, skeleton);
+      if (!render(output, scene, azimuth, elevation, zoom, skeleton, null, mesh))
+        return Promise.reject(new Error('素体暂时无法绘制，请重试预览后截图。'));
       return new Promise((resolve, reject) =>
         image.toBlob(
           (blob) => (blob ? resolve(blob) : reject(new Error('无法生成 PNG 姿势截图。'))),
@@ -378,6 +400,8 @@ export function createPoseRenderer(
     },
     dispose() {
       disposed = true;
+      figureRequest?.abort();
+      mesh?.dispose();
       cancelAnimationFrame(frame);
       observer.disconnect();
       controller.abort();

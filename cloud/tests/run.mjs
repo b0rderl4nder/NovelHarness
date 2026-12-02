@@ -54,6 +54,7 @@ import './prompt-sources.test.mjs';
 import './purge-source-order.test.mjs';
 import './novel-tools.test.mjs';
 import './pose-tools.test.mjs';
+import './pose-mesh-rig.test.mjs';
 import './writing-run.test.mjs';
 import './reading-edition.test.mjs';
 import './illustrations.test.mjs';

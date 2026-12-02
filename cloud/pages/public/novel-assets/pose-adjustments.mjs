@@ -65,9 +65,10 @@ export function createPoseAdjustments(React) {
     );
   }
 
-  return function PoseAdjustments({ pose, onChange, disabled, joint, onJointChange }) {
+  return function PoseAdjustments({ pose, onChange, disabled, joint, onJointChange, supportedJoints }) {
     const selectId = React.useId();
-    const selected = joint === 'rootYaw' || Object.hasOwn(POSE_JOINTS, joint) ? joint : 'head';
+    const available = supportedJoints ?? Object.keys(POSE_JOINTS);
+    const selected = joint === 'rootYaw' || available.includes(joint) ? joint : 'head';
     const wholeBody = selected === 'rootYaw';
     const axes = wholeBody ? [POSE_ROOT_YAW_LIMIT] : POSE_JOINTS[selected].limits;
     const values = wholeBody ? [pose.rootYaw] : pose.joints[selected];
@@ -98,7 +99,9 @@ export function createPoseAdjustments(React) {
             h(
               'optgroup',
               { key: label, label },
-              ...keys.map((key) => h('option', { key, value: key }, POSE_JOINTS[key].label)),
+              ...keys
+                .filter((key) => available.includes(key))
+                .map((key) => h('option', { key, value: key }, POSE_JOINTS[key].label)),
             ),
           ),
         ),

@@ -3,6 +3,8 @@ import { nativeWorkspace } from './native-workspace.mjs';
 import { installNovelTools } from './novel-tools.mjs';
 import {
   POSE_FORMAT,
+  POSE_FIGURES,
+  POSE_FIXED_JOINTS,
   POSE_FRAMINGS,
   POSE_JOINTS,
   POSE_ROOT_LIMITS,
@@ -52,6 +54,11 @@ const poseParameter = {
       enum: POSE_FRAMINGS,
       description: '取景。full 为全身，waist-up 为腰部以上。只要求改关节时保留原值。',
     },
+    figure: {
+      type: 'string',
+      enum: Object.keys(POSE_FIGURES),
+      description: '绘画素体。作者指定体型时才更换，省略会保留当前选择。',
+    },
     joints: {
       type: 'object',
       properties: Object.fromEntries(
@@ -79,6 +86,7 @@ const guide = {
     '所有角度用度，关节局部依次转 X、Y、Z，受上级关节影响。自然下垂的手脚用负 X 向前抬；躯干用正 X 向前倾。',
   elbows: '肘的 X 为负时屈向前方。肩向侧抬用左肩正 Z、右肩负 Z。先摆肩，再弯肘和调腕。',
   knees: '屈膝用正 X，髋用负 X 提腿向前。双脚站地的蹲姿还需降低 root 的 Y，避免脚飘起来。',
+  figures: 'fixedJointsByFigure 中列出的部位只能随相邻关节活动。Q 版儿童用 spine 调整躯干。',
   example: {
     label: '右手举起打招呼',
     joints: { rightShoulder: [-22, 0, -62], rightElbow: [-105, 20, 0] },
@@ -113,7 +121,7 @@ function read(fs, path, fault) {
   }
 }
 
-function executePose(fs, bookId, args, fault) {
+function executePose(fs, bookId, args, fault, { fromTool = false } = {}) {
   if (
     !args ||
     typeof args !== 'object' ||
@@ -145,15 +153,29 @@ function executePose(fs, bookId, args, fault) {
       guide,
       rootLimits: POSE_ROOT_LIMITS,
       joints: POSE_JOINTS,
+      figures: POSE_FIGURES,
+      fixedJointsByFigure: POSE_FIXED_JOINTS,
     };
   if (!writing) return { ...output, status: before.revision ? 'pose-ready' : 'pose-empty', ...before };
   if (expected !== undefined && before.revision !== expected)
     fault(409, '姿势已有其他修改，请重新读取后再调整。', { currentRevision: before.revision });
   let current;
   try {
-    current = validatePose(pose, action === 'patch' ? before.pose : neutralPose());
+    current = validatePose(
+      pose,
+      action === 'patch' ? before.pose : { ...neutralPose(), figure: before.pose.figure },
+    );
   } catch (error) {
     fault(400, error.message);
+  }
+  if (fromTool) {
+    for (const name of POSE_FIXED_JOINTS[current.figure] ?? []) {
+      if (Object.hasOwn(pose.joints ?? {}, name) && current.joints[name].some((angle) => angle !== 0))
+        fault(
+          400,
+          POSE_FIGURES[current.figure] + '的' + POSE_JOINTS[name].label + '随腰部活动，请调整 spine。',
+        );
+    }
   }
   const bytes = new TextEncoder().encode(JSON.stringify(current));
   const revision = revisionOf(bytes);
@@ -169,7 +191,7 @@ export function runPoseTool(fs, db, bookId, args) {
   if (typeof bookId !== 'string' || !idPattern.test(bookId)) throw new Error('姿势工具仅适用于小说项目。');
   return db.transactionSync(() => {
     assertBookRoot(fs, '/workspace/novels/' + bookId);
-    return executePose(fs, bookId, args, toolFault);
+    return executePose(fs, bookId, args, toolFault, { fromTool: true });
   });
 }
 

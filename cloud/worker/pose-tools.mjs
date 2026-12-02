@@ -34,7 +34,7 @@ const actionParameter = {
 const poseParameter = {
   type: 'object',
   description:
-    'set 和 patch 必填。把自然语言动作转成关节角度。每个填写的关节都需要 [局部X,局部Y,局部Z] 三个角度。',
+    'set 和 patch 必填。把自然语言动作转成关节角度。每个填写的关节都需要 [局部X,局部Y,局部Z] 三个角度。轻轻、稍微等小幅调整时，从当前角度增减约 5–12°。',
   properties: {
     label: { type: 'string', maxLength: POSE_TEXT_LIMITS.label, description: '给作者看的简短姿势名。' },
     description: {

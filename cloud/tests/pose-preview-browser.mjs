@@ -317,6 +317,26 @@ try {
   await page.getByText(screenshotRead.finalText, { exact: true }).waitFor();
   assert(suppliedImage, 'The existing model request must receive the screenshot as image content.');
 
+  stage = '单书备份恢复姿势参数';
+  const restoredPose = await page.evaluate(async (bookId) => {
+    const { makeWorkspaceClient } = await import('/novel-assets/workspace.mjs');
+    const client = makeWorkspaceClient();
+    const read = async (id) => {
+      const response = await fetch('/api/novels/' + id + '/pose');
+      if (!response.ok) throw new Error('读取本书姿势失败：' + response.status);
+      return response.json();
+    };
+    const original = await read(bookId);
+    const file = await client.portableBackup(bookId);
+    const { book } = await client.restorePortableBackup(file);
+    return { original, copy: await read(book.id) };
+  }, book.manifest.id);
+  assert.equal(restoredPose.original.status, 'pose-ready');
+  assert.equal(restoredPose.copy.status, 'pose-ready');
+  assert.notEqual(restoredPose.copy.bookId, restoredPose.original.bookId);
+  assert.equal(restoredPose.copy.revision, restoredPose.original.revision);
+  assert.deepEqual(restoredPose.copy.pose, restoredPose.original.pose);
+
   stage = '移动端预览';
   await page.setViewportSize({ width: 390, height: 844 });
   await card('回身招手').getByRole('button', { name: '查看 3D 姿势' }).click();
@@ -333,6 +353,7 @@ try {
     syntheticModel: true,
     imageReceived: suppliedImage,
     figureSelectedAndSaved: 'realistic-adult-female',
+    poseRestoredFromBookBackup: true,
     samplePrompts: [first, followup, compare],
   };
   await writeFile(join(output, 'verification.json'), JSON.stringify(report, null, 2) + '\n');

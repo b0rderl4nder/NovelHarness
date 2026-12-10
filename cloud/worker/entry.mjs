@@ -8,7 +8,6 @@ import { REQUEST_LIMIT } from './document-storage.mjs';
 import { installNovelRole } from './novel-role.mjs';
 import { installWritingRunTools } from './writing-run-tools.mjs';
 import { installProposalTools } from './proposal-tools.mjs';
-import { installPoseTools } from './pose-tools.mjs';
 import { novelRoot } from './novel-role.mjs';
 import { bootstrapBook, listBooks, BOOTSTRAP_LIMIT } from './book-catalog.mjs';
 import { manageBook, listTrashedBooks } from './book-lifecycle.mjs';
@@ -46,7 +45,6 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
     });
     installWritingRunTools(this);
     installProposalTools(this);
-    installPoseTools(this);
   }
   async alarm(...args) {
     if (this.hostFreezeState) {
@@ -154,13 +152,11 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
                   ? BOOTSTRAP_LIMIT
                   : match[2] === 'readingPosition'
                     ? 2048
-                    : match[2] === 'pose'
-                      ? 16384
-                      : match[2] === 'document'
-                        ? REQUEST_LIMIT
-                        : match[2] === 'chapterOrder'
-                          ? 2 * 1024 * 1024
-                          : 1100000;
+                    : match[2] === 'document'
+                      ? REQUEST_LIMIT
+                      : match[2] === 'chapterOrder'
+                        ? 2 * 1024 * 1024
+                        : 1100000;
               if (size > limit) {
                 await reader.cancel();
                 throw new DocumentError(413, '请求过大，原文未修改。');
@@ -311,7 +307,6 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
         ...(kind === 'writingRun'
           ? { action: input.action ?? (url.searchParams.get('id') ? 'get' : 'list') }
           : {}),
-        ...(kind === 'pose' ? { method: request.method, body: input } : {}),
       });
       if (cacheable) {
         // Reads may reconcile native checkpoints. Stamp only after the service

@@ -1,5 +1,4 @@
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const novelAssetPath = /^\/novel-assets\/(?:[a-z0-9-]+\.(?:mjs|css)|pose-[a-z0-9-]+\.glb)$/;
 const NATIVE_SHELL_MODULES = new Map([
   ['/plugins/@deepseek-ai/dsh-client-ui-conversation/client.js', '/native-shell/conversation.js'],
   ['/plugins/@deepseek-ai/dsh-client-ui-sidebar/client.js', '/native-shell/sidebar.js'],
@@ -16,13 +15,9 @@ function releaseAsset(pathname, revision) {
   const prefix = '/studio/' + encodeURIComponent(revision) + '/';
   if (!pathname.startsWith(prefix)) return null;
   const path = pathname.slice(prefix.length);
-  if (path.startsWith('pages/public/') && novelAssetPath.test('/' + path.slice('pages/public/'.length)))
+  if (/^pages\/public\/novel-assets\/[a-z0-9-]+\.(mjs|css)$/.test(path))
     return '/' + path.slice('pages/public/'.length);
-  if (
-    /^worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book|pose-contract)\.mjs$/.test(
-      path,
-    )
-  )
+  if (/^worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(path))
     return '/' + path;
   return null;
 }
@@ -126,9 +121,9 @@ export async function handleRequest({ request, env, rewriteHtml = rewriteNovelHt
     const accountPage = url.pathname === '/account' || url.pathname === '/account/';
     const authAsset = /^\/auth-assets\/(?:auth\.mjs|auth\.css)$/.test(url.pathname);
     const novelPage = url.pathname === '/novels' || url.pathname === '/novels/';
-    const novelAsset = novelAssetPath.test(url.pathname);
+    const novelAsset = /^\/novel-assets\/[a-z0-9-]+\.(?:mjs|css)$/.test(url.pathname);
     const sharedAsset =
-      /^\/worker\/shared\/(?:writing-context|writing-prompts|illustrations|reading-position|portable-book|pose-contract)\.mjs$/.test(
+      /^\/worker\/shared\/(?:writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(
         url.pathname,
       );
     const nativeShell = NATIVE_SHELL_MODULES.get(url.pathname);

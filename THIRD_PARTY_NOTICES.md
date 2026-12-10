@@ -99,37 +99,3 @@ The public build preserves generated inline notices. Upstream dependencies and
 their license files remain in their installed package directories. The default
 edition uses the original full dsh-purge plugin and local version-bound host
 compatibility patches; the older prompt-only adapter above is a legacy module.
-
-## Pose preview
-
-`cloud/pages/public/novel-assets/pose-vendor.mjs` contains Three.js 0.181.2 and
-GLTFLoader, with the upstream MIT notice. Rebuild it with
-`node cloud/scripts/build-pose-vendor.mjs` from the locked `cloud/tools` dependencies.
-
-`pose-adult-male.glb` and `pose-adult-female.glb` are the original rigged adult
-models by Innerscene. They use MakeHuman CC0 assets and are released as CC0. The
-preview uses their original geometry and skin weights with a matte material.
-
-- [Male source](https://www.innerscene.com/tools/library/3d-parts/male-base-mesh-3d-person-rigged-a-pose-380e6d89)
-- [Female source](https://www.innerscene.com/tools/library/3d-parts/female-base-mesh-3d-person-rigged-a-pose-dba97ed5)
-
-`pose-child-male.glb` and `pose-child-female.glb` are exports from the
-[MakeHuman Community MPFB 2.0.18 extension](https://extensions.blender.org/add-ons/mpfb/versions/).
-They use its [CC0 1.0 core assets](https://static.makehumancommunity.org/about/license.html)
-with the official Child age anchor (`0.1875`), male and female gender anchors
-(`1.0` and `0.0` respectively), default remaining parameters and GameEngine
-armature. The standard export removes non-body helpers and normalizes the four
-largest skinning weights per vertex. No MPFB extension code is bundled.
-
-`pose-anime-adult-male.glb` and `pose-anime-adult-female.glb` carry the original
-skin and eye surface primitives of pixiv's CC0 VRoid Studio Base_Male and
-Base_Female. `cloud/scripts/prepare-vroid-pose-asset.py` copies the authored
-geometry and skinning bytes. The material is a single matte color, with the
-original eye surfaces closing the sockets. View the published [license list](https://vroid.pixiv.help/hc/en-us/articles/4402614652569-Do-VRoid-Studio-s-sample-models-come-with-conditions-of-use)
-and the [archived 0.14.0 model exports](https://opengameart.org/content/vroid-studio-cc0-models).
-
-`pose-anime-child-neutral.glb` is the body from **KIIRA** by Chloe Wolfe, used
-under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). It was exported
-from the [author's Blender source](https://opengameart.org/content/chibi-3dm-collection-textured-rigged-redone)
-with the original body geometry and skin influences. The example face decal
-and materials were omitted for neutral display.

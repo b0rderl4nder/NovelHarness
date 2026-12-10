@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { TASK_LABELS, conversationTitle } from '../pages/public/novel-assets/conversation-title.mjs';
 import { drawerFocusables, focusNativeDrawer, handleNativeDrawerKey } from './drawer-presentation.mjs';
 import { checkPickedImages } from './image-intake.mjs';
-import { POSE_ATTACHMENT_EVENT } from '../pages/public/novel-assets/pose-attachment.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const LICENSE = `/**
@@ -95,63 +94,30 @@ export function adaptNativeShell(kind, input) {
 			}, [sessionId]);
 			const uploadsPending = imageNotice?.busy === true || attachments.some(`);
     source = once(source,
-      `const intakeFiles = (0, react.useCallback)((files, directories) => {
-				if (locked || machineBusy || subagent !== null && !continuable || addFiles === void 0 || files.length === 0) return;`,
-      `const intakeFiles = (0, react.useCallback)((files, directories, request) => {
-				const complete = (message) => request?.complete(message);
-				const current = () => request === void 0 || request.isCurrent();
-				if (!current()) return complete(t("file.sessionUnavailable"));
-				if (locked || machineBusy || subagent !== null && !continuable || addFiles === void 0 || files.length === 0) return complete(t("attachment.dropBlocked"));`);
-    source = once(source,
       'return addFiles(files, directories);\n\t\t\t\t})();\n\t\t\t\tif (rejected !== null) showToast(rejected);',
       `return null;
 				})();
-				if (imageCheck.current !== null) return complete(t("image.novelChecking"));
+				if (imageCheck.current !== null) return;
 				if (rejected !== null) {
 					setImageNotice({ text: rejected });
-					return complete(rejected);
+					return;
 				}
 				const images = files.filter((file) => !directories?.has(file) && isImageMediaType(file.type));
 				const add = () => {
-					if (!current()) {
-						setImageNotice(null);
-						return complete(t("file.sessionUnavailable"));
-					}
 					const error = addFiles(files, directories);
 					setImageNotice(error == null ? null : { text: error });
-					complete(error);
 				};
 				if (!images.length) return add();
 				const check = Symbol();
 				imageCheck.current = check;
 				setImageNotice({ busy: true, text: t("image.novelChecking") });
 				void checkPickedImages(images, imageLimits).then((reason) => {
-					if (imageCheck.current !== check) return complete(t("file.sessionUnavailable"));
+					if (imageCheck.current !== check) return;
 					imageCheck.current = null;
-					if (reason) {
-						const error = attachmentErrorText(t, reason, imageLimits);
-						setImageNotice({ text: error });
-						return complete(error);
-					}
-					if (!gate.current.locked && !gate.current.machineBusy) return add();
-					setImageNotice(null);
-					complete(t("attachment.dropBlocked"));
+					if (reason) setImageNotice({ text: attachmentErrorText(t, reason, imageLimits) });
+					else if (!gate.current.locked && !gate.current.machineBusy) add();
+					else setImageNotice(null);
 				});`);
-    source = once(source, 'const fileInputRef = (0, react.useRef)(null);',
-      `const fileInputRef = (0, react.useRef)(null);
-			(0, react.useEffect)(() => {
-				const picker = fileInputRef.current;
-				if (!picker || sessionId === void 0) return;
-				const loadPose = (event) => {
-					const request = event.detail;
-					if (request?.sessionId !== sessionId || !(request.file instanceof File) || request.file.type !== "image/png" || typeof request.isCurrent !== "function" || typeof request.complete !== "function") return;
-					event.preventDefault();
-					intakeFiles([request.file], undefined, request);
-				};
-				picker.addEventListener(${JSON.stringify(POSE_ATTACHMENT_EVENT)}, loadPose);
-				return () => picker.removeEventListener(${JSON.stringify(POSE_ATTACHMENT_EVENT)}, loadPose);
-			}, [intakeFiles, sessionId]);`);
-    source = once(source, 'ref: fileInputRef,', 'ref: fileInputRef, "data-novel-pose-attachment": "",');
     source = once(source, 'notice?.level === "info" && (0, react_jsx_runtime.jsx)("div", {',
       `imageNotice && (0, react_jsx_runtime.jsx)("div", {
 						className: InputBar_module_css_default.notice,

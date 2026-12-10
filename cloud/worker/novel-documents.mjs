@@ -14,7 +14,6 @@ import {
   placeIllustration,
 } from './shared/illustrations.mjs';
 import { taskContext } from './shared/writing-prompts.mjs';
-import { runPoseDocumentOperation } from './pose-tools.mjs';
 import { writingExcerpt, writingTerms } from './shared/writing-context.mjs';
 import {
   prepareChapterOrder,
@@ -1501,8 +1500,6 @@ export function makeDocumentService(
     if (book.id !== id || book.root !== root || book.format !== 'novel-harness-book-v1')
       fault(409, '小说收据不匹配。');
     receipt = book;
-    if (operation.kind === 'pose')
-      return runPoseDocumentOperation(fs, id, operation.method, operation.body, fault);
     if (operation.kind === 'illustrations') {
       const action = operation.action ?? 'list';
       if (action === 'read') return loadIllustration(operation.imagePath);

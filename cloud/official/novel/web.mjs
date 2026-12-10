@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -629,14 +629,12 @@ export async function startNovelWeb(
       let file;
       if (path === '/login/') file = join(base, 'login/index.html');
       else if (/^\/auth-assets\/auth\.(mjs|css)$/.test(path)) file = join(base, path.slice(1));
-      else if (/^\/novel-assets\/(?:[a-z0-9-]+\.(?:mjs|css)|pose-[a-z0-9-]+\.glb)$/.test(path))
+      else if (/^\/novel-assets\/[a-z0-9-]+\.(mjs|css)$/.test(path))
         file = join(base, 'assets', path.slice('/novel-assets/'.length));
       else if (/^\/native-shell\/(conversation|sidebar|layout|settings)\.js$/.test(path))
         file = join(base, path.slice(1));
       else if (
-        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book|pose-contract)\.mjs$/.test(
-          path,
-        )
+        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(path)
       )
         file = join(base, path.slice(1));
       else if (
@@ -646,15 +644,12 @@ export async function startNovelWeb(
         file = join(base, 'host-assets', path.slice('/__host-assets/'.length));
       if (!file) return new Response(null, { status: 404 });
       try {
-        const extension = file.slice(file.lastIndexOf('.'));
-        const type = {
-          '.glb': 'model/gltf-binary',
-          '.css': 'text/css; charset=utf-8',
-          '.html': 'text/html; charset=utf-8',
-        }[extension] ?? 'text/javascript; charset=utf-8';
-        const content = request.method === 'HEAD' ? null : await readFile(file);
-        if (content === null) await access(file);
-        return new Response(content, { headers: { 'content-type': type } });
+        const type = file.endsWith('.css')
+          ? 'text/css'
+          : file.endsWith('.html')
+            ? 'text/html'
+            : 'text/javascript';
+        return new Response(await readFile(file), { headers: { 'content-type': type + '; charset=utf-8' } });
       } catch (error) {
         if (error.code === 'ENOENT') return new Response(null, { status: 404 });
         throw error;

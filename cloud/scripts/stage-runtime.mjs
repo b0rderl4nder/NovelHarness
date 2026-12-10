@@ -19,7 +19,6 @@ export async function stageRuntime(destination, { pagesPublic = resolve(root, 'c
       'illustrations.mjs',
       'reading-position.mjs',
       'portable-book.mjs',
-      'pose-contract.mjs',
     ])
       await cp(resolve(root, 'cloud/worker/shared', name), resolve(directory, name), { force: true });
   }

@@ -1,3 +1,4 @@
+import { assertBookSaved } from './draft-cache.mjs';
 import { IMPORT_LIMIT, makeBookBundle, writingPrompt } from './bundle.mjs';
 import { makeWorkspaceClient } from './workspace.mjs';
 import { BACKUP_FORMAT, BACKUP_JSON_LIMIT, restoreBackup } from './backup.mjs';
@@ -223,9 +224,28 @@ export function mountLibrary(
     }
     window.location.assign(`/?novel=${encodeURIComponent(book.id)}`);
   }
+  let loadGeneration = 0;
   async function loadBooks() {
-    const books = trashView ? await client.trash() : await client.list();
-    if (disposed) return 0;
+    const generation = ++loadGeneration;
+    let invalid = [];
+    const onUnavailable = (ids) => {
+      invalid = ids;
+    };
+    const books = trashView
+      ? await client.trash({ onUnavailable })
+      : await client.list(undefined, onUnavailable);
+    if (disposed || generation !== loadGeneration) return null;
+    $('books').parentNode?.querySelector?.('.book-warning')?.remove();
+    if (invalid.length) {
+      const warning = (root.ownerDocument ?? root).createElement('p');
+      warning.className = 'book-warning';
+      warning.setAttribute('role', 'alert');
+      warning.textContent =
+        invalid.length +
+        ' 本书的收据异常，已保留原文件。请核对备份。涉及作品 ' +
+        invalid.map((id) => id.slice(0, 10)).join('、');
+      $('books').before(warning);
+    }
     $('books').replaceChildren();
     cards.clear();
     for (const book of books) {
@@ -382,7 +402,9 @@ export function mountLibrary(
     setBusy(true, true);
     status('正在打包本书正文、版本、对话与附件…');
     try {
+      await assertBookSaved(book.id, { includeDocuments: true });
       const blob = await client.portableBackup(book.id, { signal: controller.signal });
+      await assertBookSaved(book.id, { includeDocuments: true });
       const url = URL.createObjectURL(blob),
         link = document.createElement('a');
       link.href = url;
@@ -407,6 +429,7 @@ export function mountLibrary(
     status('正在读取书库…');
     try {
       const [count] = await Promise.all([loadBooks(), refreshActivity?.()]);
+      if (count === null) return;
       status($('library-empty') ? '' : count ? `${count} 本小说` : '还没有小说。新建一本，或导入已有作品。');
     } catch (error) {
       status(error.message, true);
@@ -419,10 +442,12 @@ export function mountLibrary(
     let imported = null;
     try {
       if (created) status('正在创建小说…');
+      if (!created && !bundle.backup && !bundle.portableFile) status('正在导入并核验全书，完成后会自动刷新…');
       if (bundle.portableFile) status('正在核验文件、恢复本书与对话…');
       const result = bundle.portableFile
         ? await client.restorePortableBackup(bundle.portableFile, { signal: controller.signal })
         : await (created ? client.create : client.import)(bundle, {
+            atomic: !created && !bundle.backup,
             signal: controller.signal,
             onProgress: ({ done, total }) =>
               status(`正在上传并校验 ${done} / ${total} 个文件，可随时停止；原项目不会改动。`),
@@ -569,7 +594,9 @@ export function mountLibrary(
           ? `${pending.files.length} 个文件 · ${(pending.totalBytes / 1024).toFixed(1)} KiB；原书保留`
           : counts(pending.manifest);
       $('preview-warning').textContent = portable
-        ? '恢复到独立副本，原书保留。确认后校验所有文件和对话，再写入本空间。'
+        ? data.visuals === undefined
+          ? '旧备份未记录定妆选择、裁切和生成批次。已有插图会保留，请在副本中重新确认人设。原书保持不变。'
+          : '将文件、对话、定妆和已完成的插图批次恢复为独立副本。未完成的生成任务不会重启。'
         : isBackup
           ? '恢复到独立小说目录，不覆盖原书。正文与资料逐字节校验；原 book.json 更换为副本收据，正文中的旧绝对路径不会自动改写。此备份不含 DSH 原生对话和全局配置。'
           : '章节正文单独保存；旧聊天、快照和历史完整保留在迁移归档中。凭证字段不会上传；原 JSON 请在本机保留备份。迁移不调用 AI、不重生成正文。';

@@ -14,7 +14,12 @@ import {
   placeIllustration,
 } from './shared/illustrations.mjs';
 import { taskContext } from './shared/writing-prompts.mjs';
-import { writingExcerpt, writingTerms } from './shared/writing-context.mjs';
+import {
+  confirmedPassages,
+  writingExcerpt,
+  writingRelevance,
+  writingTerms,
+} from './shared/writing-context.mjs';
 import {
   prepareChapterOrder,
   reorderChapterFiles,
@@ -360,14 +365,17 @@ export function makeDocumentService(
     for (const name of fs.readdirSync(absolute)) {
       if (name.startsWith('.')) continue;
       const path = relative ? relative + '/' + name : name;
-      if (++collected.scanned > 2048) fault(413, '文件列表超过 2048 项，未静默截断。');
+      if (!relative && collected.chaptersOnly && path !== 'chapters') continue;
+      if (++collected.scanned > 8192) fault(413, '文件列表超过 8192 项，未静默截断。');
       const stat = fs.lstatSync(root + '/' + path);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory() && ['chapters', 'drafts', 'notes'].includes(path.split('/')[0]))
         walk(path, collected, depth + 1);
       else if (stat.isFile() && documentPath(logicalPath(path))) {
         const logical = logicalPath(path);
-        if (collected.files.some((file) => file.path === logical)) continue;
+        collected.seen ??= new Set();
+        if (collected.seen.has(logical)) continue;
+        collected.seen.add(logical);
         const layout = storage.inspect(root + '/' + logical);
         collected.files.push({
           path: logical,
@@ -431,24 +439,56 @@ export function makeDocumentService(
     if (!record.writing && !record.plan) return [];
     const withoutOutline = record.agentRequest?.withoutOutline === true;
     const outline = withoutOutline ? null : planning?.outline;
-    const terms = writingTerms([
-      record.writing?.instruction ?? instruction,
+    const request = record.writing?.instruction ?? instruction;
+    const focus = [
+      request,
       outline?.title,
       outline?.summary,
       ...(Array.isArray(outline?.plotPoints) ? outline.plotPoints.slice(0, 12).map(beatText) : []),
-    ]);
+      record.writing &&
+        (record.edit && current.hash === record.baseHash
+          ? current.text.slice(record.edit.start, record.edit.end).slice(0, 360)
+          : current.text.slice(-360).replace(/^\uFEFF?#[^\r\n]*(?:\r?\n|$)/, '')),
+    ].filter(Boolean);
+    const terms = writingTerms(focus);
+    const intent = writingTerms([request]);
+    const relevance = (text) => writingRelevance(text, intent) * 8 + writingRelevance(text, terms);
     const references = [];
-    function add(path, role, options, file, chapter) {
-      if (!file)
-        try {
-          file = raw(root + '/' + path);
-        } catch (error) {
-          if (!(error instanceof DocumentError)) throw error;
-          return false;
+    const excerpts = new Set();
+    const cache = new Map([[current.path, current]]);
+    let remaining = 3650;
+    let chapterReads = 6;
+    let chapterBytes = DOCUMENT_LIMIT;
+    function source(path) {
+      if (cache.has(path)) return cache.get(path);
+      cache.set(path, null);
+      try {
+        if (path.startsWith('chapters/')) {
+          if (!chapterReads) return null;
+          chapterReads--;
+          const layout = storage.inspect(root + '/' + path);
+          if (!layout || layout.size > chapterBytes) return null;
+          chapterBytes -= layout.size;
         }
+        cache.set(path, raw(root + '/' + path));
+      } catch (error) {
+        if (!(error instanceof DocumentError)) throw error;
+      }
+      return cache.get(path);
+    }
+    function add(path, role, options, chapter) {
+      const file = source(path);
       if (!file || (role === 'prior-prose' && !hasProse(file.text))) return false;
-      const passage = writingExcerpt(file.text, { terms, ...options });
+      const passage = writingExcerpt(file.text, {
+        terms,
+        ...options,
+        limit: Math.min(remaining, options.limit),
+      });
       if (!passage) return false;
+      const key = passage.excerpt.replace(/^\uFEFF?#[^\r\n]*(?:\r?\n|$)/, '').replace(/\s+/g, '');
+      if (!key || excerpts.has(key)) return false;
+      excerpts.add(key);
+      remaining -= passage.excerpt.length;
       const parts = file.multipart ? file.parts : file.path && file.parts?.map((part) => root + '/' + part);
       references.push({
         path: root + '/' + path,
@@ -463,26 +503,20 @@ export function makeDocumentService(
     }
 
     if (record.writing && hasProse(current.text))
-      add(
-        current.path,
-        'current-prose',
-        {
-          limit: 800,
-          tail: record.writing.mode === 'continue',
-          range:
-            current.hash === record.baseHash && record.edit?.start < record.edit?.end ? record.edit : null,
-        },
-        current,
-      );
-    add('setting.md', 'author-setting', { limit: 700 });
-    if (!withoutOutline) add(DIRECTION, 'story-direction', { limit: 650 });
+      add(current.path, 'current-prose', {
+        limit: 800,
+        tail: record.writing.mode === 'continue',
+        range: current.hash === record.baseHash && record.edit?.start < record.edit?.end ? record.edit : null,
+      });
+    add('setting.md', 'author-setting', { limit: 550 });
+    if (!withoutOutline) add(DIRECTION, 'story-direction', { limit: 450 });
 
     let linked;
     try {
       linked = chapterOutline();
     } catch {
       // A missing or ambiguous chapter order does not assign prose to a guessed chapter.
-      return references;
+      linked = { bindings: [], index: [] };
     }
     const byNumber = new Map();
     const ownerCounts = new Map();
@@ -508,12 +542,100 @@ export function makeDocumentService(
     );
     const currentChapter =
       record.plan?.range.start ?? chapters.find(([, [path]]) => path === current.path)?.[0];
-    if (currentChapter === undefined) return references;
     const previous = chapters.filter(([number]) => number < currentChapter).sort(([a], [b]) => b - a);
-    let included = 0;
-    for (const [number, [path]] of previous.slice(0, 4)) {
-      if (add(path, 'prior-prose', { limit: 750, tail: included === 0 }, undefined, number)) included++;
-      if (included === 2) break;
+    // The immediate predecessor supplies the transition. Rank the second
+    // passage using the index first, never by scanning an entire novel.
+    const nearest = previous
+      .slice(0, 4)
+      .find(([number, [path]]) => add(path, 'prior-prose', { limit: 750, tail: true }, number));
+    const eligible = new Map(previous.map(([number, [path]]) => [number, path]));
+    if (record.writing && currentChapter !== undefined) eligible.set(currentChapter, current.path);
+    const paths = new Set(eligible.values());
+    const anchors = new Map();
+    function verified(row) {
+      const numbers = [
+        'chapter',
+        'sourceChapter',
+        'introducedChapter',
+        'resolvedChapter',
+        'firstSeenChapter',
+        'lastSeenChapter',
+      ]
+        .map((key) => row[key])
+        .filter((n) => n != null);
+      if (Array.isArray(row.sourceChapters)) {
+        if (row.sourceChapters.length > 8) return false;
+        numbers.push(...row.sourceChapters);
+      }
+      const proofs = row.evidenceSources ?? [];
+      if (!Array.isArray(proofs) || proofs.length > 8 || numbers.length > 8) return false;
+      const sources = new Map();
+      for (const n of numbers) {
+        if (!['string', 'number'].includes(typeof n)) return false;
+        const path = eligible.get(Number(n));
+        if (!path || !hasProse(source(path)?.text ?? '')) return false;
+        sources.set(path, null);
+      }
+      for (const proof of proofs) {
+        if (!paths.has(proof?.path) && !['seed.md', 'setting.md'].includes(proof?.path)) return false;
+        const text = source(proof.path)?.text;
+        if (!text || typeof proof.quote !== 'string' || !proof.quote.trim()) return false;
+        const offset = text.indexOf(proof.quote);
+        if (offset < 0) return false;
+        if (paths.has(proof.path) && !hasProse(text)) return false;
+        sources.set(proof.path, { start: Math.max(0, offset - 180), end: text.length });
+      }
+      for (const [path, range] of sources) if (!anchors.get(path)) anchors.set(path, range);
+      return true;
+    }
+    const file = source('canon.json');
+    if (file) {
+      let canon;
+      try {
+        canon = checkCanonBase(file.text);
+      } catch {
+        // Invalid imported canon must never fall back to a raw JSON prefix.
+      }
+      if (canon && !orderReview(canon)) {
+        let budget = 500;
+        let count = 0;
+        for (const range of confirmedPassages(file.text, canon, focus.join('\n').slice(0, 4800))) {
+          if (!verified(range.row)) continue;
+          if (!add('canon.json', 'confirmed-canon', { range, limit: budget })) continue;
+          intent.unshift(...range.names.slice(0, 4));
+          budget -= references.at(-1).excerpt.length;
+          if (++count === 2 || budget < 100) break;
+        }
+      }
+    }
+    if (!previous.length) return references;
+    const scores = new Map();
+    if (!withoutOutline && !planning?.planningWarning) {
+      for (const { row } of linked.bindings) {
+        const number = Number(row.chapter);
+        if (number >= currentChapter || !eligible.has(number)) continue;
+        const beats = Array.isArray(row.plotPoints) ? row.plotPoints.slice(0, 12).map(beatText) : [];
+        scores.set(number, relevance([row.title, row.summary, ...beats].join('\n')));
+      }
+    }
+    const byEvidence = (a, b) => Number(anchors.has(b.path)) - Number(anchors.has(a.path));
+    const candidates = previous
+      .filter(([number]) => number < (nearest?.[0] ?? currentChapter))
+      .map(([number, [path]]) => ({ number, path, score: scores.get(number) ?? 0 }))
+      .sort((a, b) => byEvidence(a, b) || b.score - a.score);
+    const shortlist = [];
+    for (const item of candidates.slice(0, 6)) {
+      const earlier = source(item.path);
+      if (!earlier || !hasProse(earlier.text)) continue;
+      const body = earlier.text.replace(/^\uFEFF?#[^\r\n]*(?:\r?\n|$)/, '');
+      const hits = relevance(body);
+      if (hits || anchors.has(item.path))
+        shortlist.push({ ...item, hits, direct: writingRelevance(body, intent) > 0 });
+    }
+    shortlist.sort((a, b) => byEvidence(a, b) || b.hits - a.hits || b.score - a.score);
+    for (const { number, path, direct } of shortlist) {
+      const options = { limit: 750, terms: direct ? intent : terms, range: anchors.get(path) };
+      if (add(path, 'prior-prose', options, number)) break;
     }
     return references;
   }
@@ -1589,8 +1711,68 @@ export function makeDocumentService(
         title: bookTitle ?? book.title,
         titleSource: bookTitle === undefined ? 'receipt' : 'workspace',
       };
+    if (operation.kind === 'edition') {
+      // The entire listing and all its verified physical parts are read within
+      // this same synchronous transaction, even for chapters above the editor limit.
+      const listing = run({ kind: 'list', chaptersOnly: true });
+      if (listing.navigationWarning) fault(409, '章节顺序需先核对。' + listing.navigationWarning);
+      const rows = listing.documents.filter((item) => item.category === 'chapter');
+      const chapters = [],
+        images = {};
+      let sourceBytes = 0;
+      const count = (size) => {
+        sourceBytes += size;
+        if (sourceBytes > 64 * 1024 * 1024) fault(413, '正文与插图超过 64 MiB 导出上限。');
+      };
+      for (const row of rows) {
+        count(row.size);
+        const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+        let text = '';
+        // walk and storage.inspect have already checked every path and part.
+        try {
+          for (const path of row.parts ?? [row.path])
+            text += decoder.decode(fs.readFileSync(root + '/' + path), { stream: true });
+          text += decoder.decode();
+        } catch {
+          fault(409, '正文无法完整读取或解码，已停止导出。' + row.path);
+        }
+        const body = text.replace(/^\uFEFF?#[\t ]+[^\r\n]*(?:\r\n|\r|\n|$)/, '');
+        if (!body.trim()) continue;
+        if (operation.includeImages) {
+          for (const { path } of illustrationEntries(body)) {
+            if (Object.hasOwn(images, path)) continue;
+            const layout = storage.inspect(root + '/' + path);
+            if (!layout) fault(409, '导出插图不存在，未生成缺图成稿。');
+            count(layout.size);
+            images[path] = loadIllustration(path);
+          }
+        }
+        chapters.push({
+          path: row.path,
+          chapter: row.chapter,
+          title: row.title || row.path.split('/').pop(),
+          body,
+        });
+      }
+      if (!chapters.length) fault(409, '尚无正式正文可导出。');
+      return {
+        id,
+        title: listing.book.title || '未命名小说',
+        chapters,
+        images,
+        sourceBytes,
+        skipped: rows.length - chapters.length,
+        consistency: 'transaction',
+      };
+    }
     if (operation.kind === 'list') {
-      const collected = { files: [], proposals: [], outlineParts: [], scanned: 0 };
+      const collected = {
+        files: [],
+        proposals: [],
+        outlineParts: [],
+        scanned: 0,
+        chaptersOnly: operation.chaptersOnly,
+      };
       walk('', collected);
       collected.files.sort((a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true }));
       let navigationWarning;
@@ -1600,8 +1782,15 @@ export function makeDocumentService(
       } catch {
         navigationWarning = '大纲关联不可用，目录暂按文件名排列；未猜测章节顺序。';
       }
+      const byPath = new Map();
+      for (const binding of bindings) {
+        for (const path of new Set(binding.paths)) {
+          if (!byPath.has(path)) byPath.set(path, []);
+          byPath.get(path).push(binding);
+        }
+      }
       for (const file of collected.files.filter((f) => f.category === 'chapter')) {
-        const matches = bindings.filter((b) => b.paths.includes(file.path));
+        const matches = byPath.get(file.path) ?? [];
         if (matches.length === 1) {
           const { row } = matches[0];
           if (typeof row.title === 'string' && row.title.trim()) file.title = row.title.trim();

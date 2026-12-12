@@ -8,6 +8,7 @@ import { compileVisualPrompt, referenceCanvas, regionLabels, visualAdjustments }
 import { chatImageReferences, loadChatImage } from './comfy-chat-images.mjs';
 import { chapterDeliveryFor } from './comfy-chapter-delivery.mjs';
 import { createComfySettings } from './comfy-settings.mjs';
+import { createComfyGallery, ensureComfyJobs, recoverPromptId } from './comfy-jobs.mjs';
 import { bindMossLoras, mossLoraPrompt } from './comfy-loras.mjs';
 import { createComfyProgress, watchComfy } from './comfy-progress.mjs';
 import {
@@ -47,20 +48,12 @@ export function installComfyTools(
   { waitMs = 12 * 60 * 1000, pollMs = 4000, backgroundAfterMs = 8000, backgroundPollMs = 12000 } = {},
 ) {
   const db = instance.ctx.storage;
-  db.run(`CREATE TABLE IF NOT EXISTS novel_comfy_jobs (
-    id TEXT PRIMARY KEY, book TEXT NOT NULL, call_id TEXT NOT NULL,
-    revision TEXT NOT NULL, caption TEXT NOT NULL, prompt_id TEXT, images TEXT, recipe TEXT, connection TEXT,
-    UNIQUE (book, call_id)
-  )`);
-  const columns = db.all('PRAGMA table_info(novel_comfy_jobs)');
-  for (const name of ['recipe', 'connection'])
-    if (!columns.some((column) => column.name === name))
-      db.run(`ALTER TABLE novel_comfy_jobs ADD COLUMN ${name} TEXT`);
+  ensureComfyJobs(db);
   const find = (book, id) => db.one('SELECT * FROM novel_comfy_jobs WHERE book = ? AND id = ?', book, id);
   const findCall = (book, id) =>
     db.one('SELECT * FROM novel_comfy_jobs WHERE book = ? AND call_id = ?', book, id);
   const pendingSheet = (book, character) => db.one(`SELECT * FROM novel_comfy_jobs
-    WHERE book=? AND images IS NULL AND json_extract(recipe,'$.characterSheet.id')=?
+    WHERE book=? AND images IS NULL AND abandoned IS NULL AND json_extract(recipe,'$.characterSheet.id')=?
     AND COALESCE(json_extract(recipe,'$.characterSheet.visualType'),'legacy')=? ORDER BY rowid DESC LIMIT 1`,
     book, character.id, character.visualType,
   );
@@ -69,8 +62,20 @@ export function installComfyTools(
   const characterVisuals = createCharacterVisuals(db);
   const resolving = new Map();
   const background = new Map();
+  const submitting = new Set();
+  const recovering = (row) => jobResult(row, 'recovering', {
+    backgroundJobId: background.get(row.id),
+    progressCallId: row.call_id,
+    next: '尚未收到回执，系统会核对并通知。继续独立工作或结束本轮，不要再次提交。',
+  });
   function jobResult(row, status, extra = {}) {
-    return { ...JSON.parse(row.recipe ?? '{}'), status, bookId: row.book, jobId: row.id, ...extra };
+    return {
+      ...JSON.parse(row.recipe ?? '{}'), status, bookId: row.book, jobId: row.id, ...extra,
+      ...(status === 'unknown' ? {
+        next: '未收到回执，无法确认是否已提交。不要重复提交。可请作者到插画图集的生成批次核对或放弃此单。',
+      } : {}),
+      ...(status === 'abandoned' ? { next: '作者已放弃跟踪此单。只有在作者要求重试时才发起新任务。' } : {}),
+    };
   }
   function completed(row, images) {
     const character = JSON.parse(row.recipe ?? '{}').characterSheet;
@@ -80,14 +85,24 @@ export function installComfyTools(
   }
   async function resolveJob(row, { signal, update, checkQueue }) {
     if (row.images) return completed(row, JSON.parse(row.images));
-    if (!row.prompt_id) return jobResult(row, 'unknown');
+    if (row.abandoned) return jobResult(row, 'abandoned');
+    if (submitting.has(row.id)) return jobResult(row, 'submitting');
     let config = JSON.parse(row.connection ?? 'null');
     if (!config) {
       const original = await settings.original();
       config = [...original.presets.values()].find((preset) => preset.revision === row.revision);
     }
-    if (!config) return jobResult(row, 'unavailable');
+    if (!config) return jobResult(row, row.prompt_id ? 'unavailable' : 'unknown');
     const base = new URL(config.base);
+    if (!row.prompt_id) {
+      const recovered = await recoverPromptId(base, row.id, signal);
+      if (!recovered) return jobResult(row, 'unknown');
+      db.run(`UPDATE novel_comfy_jobs SET prompt_id=? WHERE id=? AND book=?
+        AND prompt_id IS NULL AND abandoned IS NULL`, recovered, row.id, row.book);
+      row = find(row.book, row.id);
+      if (!row || row.abandoned) return { status: 'abandoned' };
+      if (row.images) return completed(row, JSON.parse(row.images));
+    }
     const comfy = (route, options) => request(base, route, { ...options, signal });
     const historyPath = 'history/' + encodeURIComponent(row.prompt_id);
     let history = (await comfy(historyPath))[row.prompt_id];
@@ -145,10 +160,13 @@ export function installComfyTools(
       const images = db.transactionSync(() => {
         const stored = find(row.book, row.id)?.images;
         if (stored) return JSON.parse(stored);
-        const published = assets.map((content) => ({
-          imagePath: service.run({ kind: 'illustrations', action: 'upload', content }).imagePath,
-          label: row.caption,
-        }));
+        const published = assets.map((content) => {
+          const { width, height } = JSON.parse(content);
+          return {
+            imagePath: service.run({ kind: 'illustrations', action: 'upload', content }).imagePath,
+            label: row.caption, width, height,
+          };
+        });
         const unique = [...new Map(published.map((image) => [image.imagePath, image])).values()];
         const character = JSON.parse(row.recipe ?? '{}').characterSheet;
         if (character)
@@ -166,7 +184,10 @@ export function installComfyTools(
     if (!resolving.has(row.id)) {
       // The image belongs to the book even if the requesting tab or turn closes.
       const pending = resolveJob(row, { ...options, signal: AbortSignal.timeout(120_000) })
-        .catch(() => jobResult(row, 'retrying'));
+        .catch(() => {
+          const current = find(row.book, row.id) ?? row;
+          return jobResult(current, current.prompt_id ? 'retrying' : 'unknown');
+        });
       resolving.set(row.id, pending);
       pending.finally(() => resolving.delete(row.id)).catch(() => {});
     }
@@ -194,23 +215,33 @@ export function installComfyTools(
                 update: live.update,
               });
               signal.throwIfAborted();
-              if (result.status === 'unavailable' && ++missing < 3) continue;
+              if (result.status === 'abandoned') return { status: 'killed' };
+              if (['unavailable', 'unknown'].includes(result.status) && ++missing < 3) continue;
               if (['queued', 'generating', 'retrying'].includes(result.status)) {
+                if (!row.prompt_id) {
+                  row = find(row.book, row.id) ?? row;
+                  if (row.prompt_id) {
+                    watcher?.track(row.prompt_id);
+                    live.update('waiting');
+                  }
+                }
                 missing = 0;
                 continue;
               }
               const ready = ['ready', 'character-options'].includes(result.status);
+              const next = result.next ?? (result.status === 'character-options'
+                ? '候选已在原对话和图集显示；等待作者选择，无需再次生图。'
+                : ready
+                  ? '图已存入本书，继续本次尚未完成的写作或插画安排。'
+                  : '本次生图未完成；简述状态，继续可独立完成的部分。');
               return {
                 status: ready ? 'completed' : 'failed',
+                ...(!ready ? { detail: next } : {}),
                 result: JSON.stringify({
                   status: result.status,
                   jobId: row.id,
                   paths: result.images?.map(({ imagePath }) => imagePath),
-                  next: result.status === 'character-options'
-                    ? '候选已在原对话和图集显示；等待作者选择，无需再次生图。'
-                    : ready
-                      ? '图已存入本书，继续本次尚未完成的写作或插画安排。'
-                      : '本次生图未完成；简述状态，继续可独立完成的部分。',
+                  next,
                 }),
               };
             }
@@ -240,38 +271,26 @@ export function installComfyTools(
   instance.comfy = {
     settings,
     progress,
-    characterVisuals,
+    ...createComfyGallery(db, characterVisuals, submitting),
     characterBook: (book) => makeDocumentService(fs, db, book),
-    gallery(book, cursor, sheetsOnly) {
-      const limit = 8;
-      const rows = db.all(`SELECT rowid AS position,id,caption,recipe,images FROM novel_comfy_jobs
-        WHERE book=? AND images IS NOT NULL AND rowid < ?
-        ${sheetsOnly ? "AND json_type(recipe, '$.characterSheet') = 'object'" : ''}
-        ORDER BY rowid DESC LIMIT ?`, book, cursor, limit + 1);
-      return {
-        batches: rows.slice(0, limit).map((row) => {
-          const character = JSON.parse(row.recipe ?? '{}').characterSheet;
-          return {
-            id: row.id,
-            caption: row.caption,
-            images: JSON.parse(row.images),
-            ...(character ? { character: characterVisuals.get(book, character) } : {}),
-          };
-        }),
-        nextCursor: rows.length > limit ? rows[limit - 1].position : null,
-      };
-    },
-    unbatched(book, images) {
-      const batched = db.all(`SELECT DISTINCT json_extract(image.value, '$.imagePath') AS path
-        FROM novel_comfy_jobs AS batch, json_each(batch.images) AS image
-        WHERE batch.book=? AND batch.images IS NOT NULL AND json_extract(image.value, '$.imagePath')
-          IN (SELECT value FROM json_each(?))`, book, JSON.stringify(images.map(({ imagePath }) => imagePath)));
-      const paths = new Set(batched.map(({ path }) => path));
-      return images.filter(({ imagePath }) => !paths.has(imagePath));
-    },
-    job(book, id) {
+    job(book, id, receiptOnly = false) {
       const row = jobId.test(id) && find(book, id);
+      if (row && !row.prompt_id && !row.abandoned && background.has(id)) return recovering(row);
+      if (receiptOnly && row && !row.prompt_id && !row.images)
+        return jobResult(row, row.abandoned ? 'abandoned' : submitting.has(id) ? 'submitting' : 'unknown');
       return row ? reconcile(row, { checkQueue: true }) : null;
+    },
+    async abandon(book, id) {
+      const row = jobId.test(id) && find(book, id);
+      if (!row) return null;
+      const current = await reconcile(row, { checkQueue: true });
+      // A delayed receipt takes priority over the author's earlier snapshot.
+      // Retain the call id so replaying this tool invocation can never resubmit.
+      if (current.status !== 'unknown' || submitting.has(id)) return current;
+      db.run(`UPDATE novel_comfy_jobs SET abandoned=1 WHERE id=? AND book=?
+        AND images IS NULL AND prompt_id IS NULL AND abandoned IS NULL`, id, book);
+      const after = find(book, id);
+      return after?.abandoned ? jobResult(after, 'abandoned') : this.job(book, id);
     },
   };
   return installNovelTools(instance.sessions.context, ({ root, assertScope }) => {
@@ -571,8 +590,9 @@ export function installComfyTools(
           if (!row && action === 'status') throw new Error('找不到本书中的生图任务。');
           const result = (status, extra) => JSON.stringify(jobResult(row, status, extra));
           if (row?.images) return JSON.stringify(completed(row, JSON.parse(row.images)));
-          if (row && !row.prompt_id) return result('unknown');
-          if (action === 'status') {
+          if (row && !row.prompt_id && !row.abandoned && background.has(row.id))
+            return JSON.stringify(recovering(row));
+          if (action === 'status' || (row && !row.prompt_id)) {
             const current = await reconcile(row, { checkQueue: true });
             assertScope(exec);
             return JSON.stringify(current);
@@ -638,13 +658,17 @@ export function installComfyTools(
             }
             checkedSheet = pendingSheet(book, sheetCharacter);
             if (checkedSheet) {
+              if (!checkedSheet.prompt_id && background.has(checkedSheet.id))
+                return JSON.stringify(recovering(checkedSheet));
+              if (submitting.has(checkedSheet.id)) return existingSheet(checkedSheet, 'submitting');
               const active = progress.read(book, checkedSheet.call_id);
               if (active) return existingSheet(checkedSheet, active.stage === 'generating' ? 'generating' : 'queued');
               const current = await reconcile(checkedSheet, { checkQueue: true });
               assertScope(exec);
-              if (['queued', 'generating', 'retrying', 'unknown'].includes(current.status))
+              if (['submitting', 'queued', 'generating', 'retrying', 'unknown'].includes(current.status))
                 return existingSheet(checkedSheet, current.status);
-              if (current.status === 'character-options' && !args.new_variants) return JSON.stringify(current);
+              // If this very call recovered the missing batch, deliver it first.
+              if (current.status === 'character-options' || !checkedSheet.prompt_id) return JSON.stringify(current);
             }
           }
           if (!row && action === 'generate' && (args.caption?.trim() || args.revises)) {
@@ -827,6 +851,13 @@ export function installComfyTools(
                 crops,
                 Object.keys(assets),
               );
+              // A new assistant call ID is not a new request when the same
+              // picture is still awaiting a receipt. Exclude an auto-picked seed.
+              const requestHash = sheetCharacter ? undefined : sha(JSON.stringify([
+                config.revision, { ...values, seed: args.seed }, crops, loras,
+                Object.entries(assets).map(([key, asset]) => [key, sha(asset.data)]),
+                args.caption, args.revises,
+              ]));
               for (const [key, asset] of Object.entries(assets)) {
                 const form = new FormData();
                 form.set(
@@ -843,9 +874,24 @@ export function installComfyTools(
               }
               const promptGraph = bindMossLoras(sheetCharacter ? sheetGraph(config, values) : graph, loras);
               assertScope(exec);
+              const duplicate = findCall(book, exec.callId) ?? (requestHash && db.one(
+                `SELECT * FROM novel_comfy_jobs WHERE book=? AND prompt_id IS NULL AND images IS NULL
+                  AND abandoned IS NULL AND json_extract(connection,'$.requestHash')=? LIMIT 1`,
+                book, requestHash,
+              ));
+              if (duplicate) {
+                if (!duplicate.prompt_id && !duplicate.abandoned && background.has(duplicate.id))
+                  return JSON.stringify(recovering(duplicate));
+                const current = await reconcile(duplicate, { checkQueue: true });
+                assertScope(exec);
+                return JSON.stringify(current);
+              }
               if (sheetCharacter) {
                 const pending = pendingSheet(book, sheetCharacter);
-                if (pending && pending.id !== checkedSheet?.id) return existingSheet(pending, 'queued');
+                if (pending && pending.id !== checkedSheet?.id) {
+                  if (!pending.prompt_id && background.has(pending.id)) return JSON.stringify(recovering(pending));
+                  return existingSheet(pending, pending.prompt_id ? 'queued' : submitting.has(pending.id) ? 'submitting' : 'unknown');
+                }
                 // Another turn can finish its submission while this one prepares the graph.
                 if (!args.new_variants) {
                   const latest = characterVisuals.get(book, sheetCharacter);
@@ -870,34 +916,51 @@ export function installComfyTools(
                   ...(loras.length ? { loras: loras.map(({ id, strength }) => ({ id, strength })) } : {}),
                   ...(Object.keys(adjustments).length ? { adjustments } : {}),
                 }),
-                JSON.stringify({ base: base.href, ffmpeg: config.ffmpeg }),
+                JSON.stringify({ base: base.href, ffmpeg: config.ffmpeg, requestHash }),
               );
               row = find(book, job);
               // A lost POST response is ambiguous. Retain the receipt and never submit it twice.
+              submitting.add(job);
+              let sent = false;
               try {
                 watcher = await watchComfy(base, live, exec.signal, { candidateCount });
                 exec.signal.throwIfAborted();
+                sent = true;
                 const submitted = await comfy('prompt', {
                   data: {
                     prompt: promptGraph,
-                    ...(watcher
-                      ? { client_id: watcher.clientId, extra_data: { preview_method: 'latent2rgb' } }
-                      : {}),
+                    extra_data: { novel_job_id: job, ...(watcher ? { preview_method: 'latent2rgb' } : {}) },
+                    ...(watcher ? { client_id: watcher.clientId } : {}),
                   },
                 });
-                if (typeof submitted.prompt_id !== 'string' || !submitted.prompt_id) return result('unknown');
-                db.run('UPDATE novel_comfy_jobs SET prompt_id = ? WHERE id = ?', submitted.prompt_id, job);
-                row = find(book, job);
-                live.update(watcher ? 'queued' : 'waiting');
-                watcher?.track(row.prompt_id);
+                if (typeof submitted?.prompt_id === 'string' && submitted.prompt_id)
+                  db.run('UPDATE novel_comfy_jobs SET prompt_id = ? WHERE id = ?', submitted.prompt_id, job);
               } catch (error) {
-                if (error.status >= 400 && error.status < 500) {
+                if (!sent || (error.status >= 400 && error.status < 500 && error.status !== 408)) {
                   db.run('DELETE FROM novel_comfy_jobs WHERE id = ?', job);
+                  if (!sent) throw error;
                   throw new Error('ComfyUI 拒绝了工作流，请检查节点和模型配置。');
                 }
                 exec.signal.throwIfAborted();
-                return result('unknown');
+              } finally {
+                submitting.delete(job);
               }
+              row = find(book, job);
+              if (!row.prompt_id) {
+                const current = await reconcile(row, { checkQueue: true, update: live.update });
+                assertScope(exec);
+                if (current.status === 'unknown' && jobs?.start) {
+                  live.update('recovering');
+                  if (trackInBackground(jobs, row, exec, live, watcher)) {
+                    handedOff = true;
+                    return JSON.stringify(recovering(row));
+                  }
+                }
+                if (!['queued', 'generating', 'retrying'].includes(current.status)) return JSON.stringify(current);
+                row = find(book, job);
+              }
+              live.update(watcher ? 'queued' : 'waiting');
+              watcher?.track(row.prompt_id);
             } else live.update('waiting');
             const startedWaiting = Date.now();
             const deadline = startedWaiting + (generation ? waitMs : 0);

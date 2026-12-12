@@ -132,6 +132,23 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     'background-color',
     'rgb(232, 201, 77)',
   );
+  await expect(page.locator('.novel-author-dock')).toBeHidden();
+  await expect(page.locator('.novel-ms-tabs .novel-illustration-toolbar')).toBeVisible();
+  const restoreSize = page.viewportSize();
+  for (const size of [
+    { width: 1366, height: 768 },
+    { width: 390, height: 844 },
+    { width: 320, height: 650 },
+  ]) {
+    await page.setViewportSize(size);
+    await waitResponsiveLayout(page);
+    await expect
+      .poll(async () => (await page.locator('.novel-ms-body .cm-editor').boundingBox())?.height ?? 0)
+      .toBeGreaterThan(size.height * (size.width === 320 ? 0.68 : 0.75));
+    await overflow();
+  }
+  await page.setViewportSize(restoreSize);
+  await waitResponsiveLayout(page);
   const localOutline = page.getByRole('button', { name: '本章章纲', exact: true });
   const outlineRegion = page.getByRole('region', { name: '本章章纲', exact: true });
   const returnToProse = page.getByRole('button', { name: '正文', exact: true });

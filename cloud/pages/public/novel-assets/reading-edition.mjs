@@ -1,5 +1,6 @@
 // Read-only export from the ORIGINAL native chapter catalog and physical files.
-// Two reads detect changes; this is not an atomic database snapshot or a backup.
+// The native host provides a transaction snapshot. Older read-only adapters
+// without that capability still need two reads to detect changes.
 import { digest } from './bundle.mjs';
 import { illustrationEntries, imageAsset } from '../../../worker/shared/illustrations.mjs';
 export const READING_LIMIT = 64 * 1024 * 1024;
@@ -19,7 +20,7 @@ export function readingCatalog(listing) {
   if (listing.navigationWarning) throw new Error('章节顺序需先核对：' + listing.navigationWarning);
   const chapters = listing.documents.filter((item) => item.category === 'chapter');
   if (!chapters.length) throw new Error('还没有正式正文可导出。');
-  if (chapters.length > 2048) throw new Error('章节超过 2048 项，未生成不完整成稿。');
+  if (chapters.length > 8192) throw new Error('章节超过 8192 项，未生成不完整成稿。');
   const seen = new Set();
   for (const item of chapters) {
     if (!safePath(item.path) || seen.has(item.path)) throw new Error('正文目录含重复或无效路径，未导出。');
@@ -47,9 +48,14 @@ export function readingCatalog(listing) {
 export async function collectReadingEdition(
   api,
   readFile,
-  { signal, onProgress = () => {}, includeImages = false } = {},
+  { signal, onProgress = () => {}, includeImages = false, snapshot } = {},
 ) {
   signal?.throwIfAborted();
+  if (snapshot) {
+    const edition = await snapshot({ id: api.bookId, signal, includeImages });
+    signal?.throwIfAborted();
+    return edition;
+  }
   const catalog = readingCatalog(await api('documents'));
   const root = '/workspace/novels/' + catalog.id;
   const sources = [],
@@ -129,7 +135,9 @@ export async function collectReadingEdition(
 }
 function label(chapter) {
   const title = chapter.title.replace(/[\r\n]+/g, ' ');
-  return Number.isSafeInteger(chapter.chapter) && chapter.chapter > 0 && !/^第\s*\d+\s*[章回节]/.test(title)
+  return Number.isSafeInteger(chapter.chapter) &&
+    chapter.chapter > 0 &&
+    !/^第\s*[\d零〇一二三四五六七八九十百千万两]+\s*[章回节]/.test(title)
     ? '第' + chapter.chapter + '章 ' + title
     : title;
 }

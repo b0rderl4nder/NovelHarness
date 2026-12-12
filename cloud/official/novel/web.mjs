@@ -311,6 +311,27 @@ export async function startNovelWeb(
       return url.pathname === '/'
         ? new Response(null, { status: 302, headers: { location: '/login', 'cache-control': 'no-store' } })
         : json({ error: '请先登录。' }, 401);
+    const importId = /^\/api\/novels\/(b-[a-f0-9]{32})\/import$/.exec(url.pathname)?.[1];
+    if (importId) {
+      if (request.method !== 'POST') return json({ error: '导入需要 POST 请求。' }, 405);
+      const { makeBookBundle, IMPORT_LIMIT } = await import(pathToFileURL(join(base, 'assets/bundle.mjs')));
+      const { importGeneratedBook } = await load('book-catalog');
+      let bundle;
+      try {
+        const body = await boundedBody(request, IMPORT_LIMIT);
+        const input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+        bundle = await makeBookBundle(input);
+      } catch (error) {
+        return json({ error: '旧项目过大或格式无效，未导入。' }, error.status === 413 ? 413 : 400);
+      }
+      request.signal.throwIfAborted();
+      try {
+        return json(importGeneratedBook(app.storage.fs, app.storage.db, importId, bundle));
+      } catch (error) {
+        if (error.status === 409) return json({ error: error.message }, 409);
+        return json({ error: '导入失败，请检查书库并使用原文件重试。' }, 503);
+      }
+    }
     const backupBookId = /^\/api\/novels\/(b-[a-f0-9]{32})\/portable-backup$/.exec(url.pathname)?.[1];
     if (backupBookId || url.pathname === '/api/novel-portable-restore') {
       try {
@@ -352,11 +373,12 @@ export async function startNovelWeb(
     }
     const visualBook = /^\/api\/novels\/(b-[a-f0-9]{32})\/character-visuals$/.exec(url.pathname)?.[1];
     if (visualBook) {
-      const comfy = host.comfy;
-      if (!comfy) return json({ error: '此空间未配置人物定妆。' }, 404);
       try {
-        const book = comfy.characterBook(visualBook);
+        const book = makeDocumentService(app.storage.fs, app.storage.db, visualBook);
         book.run({ kind: 'identity' });
+        const comfy =
+          host.comfy ?? (await import('./comfy-jobs.mjs')).restoredGallery(app.storage.db, visualBook);
+        if (!comfy) return json({ error: '此空间未配置人物定妆。' }, 404);
         if (request.method === 'GET') return json({ characters: comfy.characterVisuals.list(visualBook) });
         if (request.method !== 'PUT') return json({ error: '不支持此请求方式。' }, 405);
         if (!request.headers.get('content-type')?.startsWith('application/json'))
@@ -383,8 +405,6 @@ export async function startNovelWeb(
     const gallery = /^\/api\/novels\/(b-[a-f0-9]{32})\/image-gallery$/.exec(url.pathname)?.[1];
     const preview = /^\/api\/novels\/(b-[a-f0-9]{32})\/image-preview\/([a-f0-9]{64})$/.exec(url.pathname);
     if ((gallery || preview) && request.method === 'GET') {
-      const comfy = host.comfy;
-      if (!preview && !comfy) return json({ error: '此空间未配置 ComfyUI。' }, 404);
       try {
         if (preview) {
           const [, bookId, digest] = preview;
@@ -393,7 +413,13 @@ export async function startNovelWeb(
             action: 'read',
             imagePath: 'illustrations/' + digest + '.json',
           });
-          return new Response(Buffer.from(asset.data.split(',')[1], 'base64'), {
+          const size = url.searchParams.get('size');
+          const bytes = Buffer.from(asset.data.split(',')[1], 'base64');
+          const body =
+            size === 'thumb' || size === 'chat'
+              ? await (await import('./comfy-thumbnails.mjs')).thumbnail(bytes, size)
+              : bytes;
+          return new Response(body, {
             headers: {
               'content-type': 'image/webp',
               'cache-control': 'private, no-store',
@@ -401,7 +427,11 @@ export async function startNovelWeb(
             },
           });
         }
-        const service = comfy.characterBook(gallery);
+        const service = makeDocumentService(app.storage.fs, app.storage.db, gallery);
+        service.run({ kind: 'identity' });
+        const comfy =
+          host.comfy ?? (await import('./comfy-jobs.mjs')).restoredGallery(app.storage.db, gallery);
+        if (!comfy) return json({ error: '此空间未配置 ComfyUI。' }, 404);
         const cursor = url.searchParams.get('cursor') ?? undefined;
         const type = url.searchParams.get('type');
         if (type === 'other') {
@@ -411,7 +441,6 @@ export async function startNovelWeb(
         const position = cursor === undefined ? Number.MAX_SAFE_INTEGER : Number(cursor);
         if (!Number.isSafeInteger(position) || position < 1)
           return json({ error: '图集分页位置无效。' }, 400);
-        service.run({ kind: 'identity' });
         return json(comfy.gallery(gallery, position, type === 'characters'));
       } catch (error) {
         if (preview && error.code === 'ENOENT') return json({ error: '本书插图不存在。' }, 404);
@@ -425,7 +454,10 @@ export async function startNovelWeb(
       if (!comfy) return json({ error: '此空间未配置 ComfyUI。' }, 404);
       try {
         comfy.characterBook(bookId).run({ kind: 'identity' });
-        const result = await comfy.job(bookId, id);
+        const result =
+          url.searchParams.get('action') === 'abandon'
+            ? await comfy.abandon(bookId, id)
+            : await comfy.job(bookId, id, url.searchParams.get('action') === 'receipt');
         return result ? json(result) : json({ error: '找不到本书中的生图任务。' }, 404);
       } catch (error) {
         return json({ error: '暂时无法同步插图，稍后继续查询。' }, error.status === 404 ? 404 : 503);
@@ -634,7 +666,9 @@ export async function startNovelWeb(
       else if (/^\/native-shell\/(conversation|sidebar|layout|settings)\.js$/.test(path))
         file = join(base, path.slice(1));
       else if (
-        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(path)
+        /^\/worker\/shared\/(writing-context|writing-prompts|illustrations|reading-position|portable-book)\.mjs$/.test(
+          path,
+        )
       )
         file = join(base, path.slice(1));
       else if (

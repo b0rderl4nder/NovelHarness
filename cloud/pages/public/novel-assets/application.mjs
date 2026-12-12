@@ -904,7 +904,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
           'section',
           { className: 'novel-account-note' },
           h('h2', null, '保留访问凭证'),
-          h('p', null, '请保留当前浏览器的网站数据。清除 Cookie 后不会自动找回原空间，也无法通过 PIN 找回。'),
+          h('p', null, '打开书库时会续期一年。清除 Cookie 或长期未访问导致身份过期后，无法自动找回原空间。请定期备份作品。'),
         ),
         h(
           'section',

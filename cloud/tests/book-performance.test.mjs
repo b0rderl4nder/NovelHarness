@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bootstrapBook, listBooks } from '../worker/book-catalog.mjs';
+import { listTrashedBooks } from '../worker/book-lifecycle.mjs';
+import { makeDocumentService } from '../worker/novel-documents.mjs';
+import { bootstrapBook, importGeneratedBook, listBooks } from '../worker/book-catalog.mjs';
 import { makeBookBundle } from '../pages/public/novel-assets/bundle.mjs';
 import { makeWorkspaceClient } from '../pages/public/novel-assets/workspace.mjs';
 import { makeDocumentClient } from '../pages/public/novel-assets/manuscript-core.mjs';
@@ -252,4 +254,86 @@ test('batched book routes still require native authentication and reach ONLY the
       authenticated ? 405 : 401,
     );
   }
+});
+
+test('catalog and trash follow keyset pages, isolate one bad receipt and reject a looping cursor', async () => {
+  const f = fixture();
+  for (let number = 0; number < 103; number++) {
+    const id = 'b-' + number.toString(16).padStart(32, '0');
+    const root = '/workspace/novels/' + id;
+    for (const dir of [root, '/workspace/.novel-trash/books/' + id]) {
+      f.fs.mkdirSync(dir);
+      f.fs.writeFileSync(
+        dir + '/book.json',
+        number === 13
+          ? '{'
+          : JSON.stringify({
+              format: 'novel-harness-book-v1',
+              root,
+              id,
+              title: '第' + number + '本',
+              stats: {},
+              files: [],
+            }),
+      );
+    }
+  }
+  let calls = 0,
+    invalid;
+  const api = makeWorkspaceClient(async (url) => {
+    calls++;
+    const q = new URL(url, 'https://example.org').searchParams;
+    return Response.json((q.has('trash') ? listTrashedBooks : listBooks)(f.fs, f.db, q.get('after') ?? ''));
+  });
+  const onUnavailable = (ids) => {
+    invalid = ids;
+  };
+  const all = await api.list(undefined, onUnavailable);
+  assert.equal(invalid.length, 1);
+  assert.equal(all.length, 102);
+  assert.deepEqual(await api.trash({ onUnavailable }), all);
+  assert.equal(invalid.length, 1);
+  assert.equal(calls, 4);
+  await assert.rejects(
+    makeWorkspaceClient(async () => Response.json({ books: [], nextCursor: all[0].id })).list(),
+    /分页/,
+  );
+});
+
+test('legacy import is atomic, repairs only duplicate BOM retries and exports all 2039 chapters in a snapshot', async () => {
+  const f = fixture();
+  const chapters = Array.from({ length: 2039 }, (_, i) => ({
+    chapter: i + 1,
+    content: '\uFEFF# 第' + (i + 1) + '章\n\n尾声' + i,
+  }));
+  const pack = await makeBookBundle({ project: { title: '分卷' }, chapters });
+  const { id, root } = pack.manifest;
+  const chapter = root + '/chapters/00001.md';
+  f.fs.mkdirSync(root + '/chapters');
+  f.fs.writeFileSync(chapter, '\uFEFF' + chapters[0].content);
+  f.fail(root + '/chapters/00002.md');
+  const save = () => importGeneratedBook(f.fs, f.db, id, pack);
+  assert.throws(save, /storage interrupted/);
+  assert(!f.has(root + '/book.json'));
+  assert(!f.has(root + '/seed.md'));
+  f.fail(null);
+  f.fs.writeFileSync(chapter, '作者已改');
+  assert.throws(save, /已有改动/);
+  f.fs.writeFileSync(chapter, '\uFEFF' + chapters[0].content);
+  assert.equal(save().alreadyImported, false);
+  assert.equal(save().alreadyImported, true);
+  const service = makeDocumentService(f.fs, f.db, id);
+  assert.equal(service.run({ kind: 'list' }).documents.filter((d) => d.category === 'chapter').length, 2039);
+  const result = service.run({ kind: 'edition' });
+  assert.equal(result.chapters.length, 2039);
+  assert.equal(result.chapters[0].body.trim(), '尾声0');
+  assert.equal(result.chapters.at(-1).body.trim(), '尾声2038');
+});
+
+test('only an absent import endpoint can fall back to the legacy file API', async () => {
+  const f = fixture(), book = await bundle('旧版迁移');
+  const fast = makeWorkspaceClient(async () => Response.json({error:'上传中断'}, {status:503}));
+  await assert.rejects(fast.import(book, {atomic:true}), /上传中断/);
+  assert.equal((await f.client.import(book, {atomic:true})).alreadyImported,false);
+  assert.equal((await f.client.import(book, {atomic:true})).alreadyImported,true);
 });

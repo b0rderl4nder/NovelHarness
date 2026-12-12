@@ -6,6 +6,8 @@ import { Context } from '@deepseek-ai/cordis';
 import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { commitPreparedImageFile } from '@deepseek-ai/dsh-attachment-local';
 import { bookIsGenerating } from '../../worker/native-workspace.mjs';
+import { captureVisuals, prepareVisuals } from './portable-backup-visuals.mjs';
+import { restoreBookReferences } from './portable-backup-references.mjs';
 import {
   PORTABLE_BOOK_FORMAT,
   PORTABLE_BOOK_LIMIT,
@@ -70,7 +72,9 @@ function captureFiles(fs, db, root, remaining) {
       }
     }
     walk(root);
-    return { files, directories };
+    const visuals = captureVisuals(db, root.slice(books.length + 1));
+    if (size + bytes(visuals) > remaining) fail(413, '本书超过便携备份上限，请使用主机空间备份。');
+    return { files, directories, visuals };
   });
 }
 
@@ -287,6 +291,15 @@ export function portableBookBackup({ fs, db, host, persistence, attachments, hom
       if (error.code !== 'ENOENT') throw error;
     }
     if (restoring.has(id)) fail(409, '这份备份正在恢复，请稍后刷新书库。');
+    const visuals = prepareVisuals(payload.visuals, contents);
+    const remapEvents = restoreBookReferences({
+      sourceId,
+      id,
+      sessions,
+      sessionIds,
+      contents,
+      jobIds: visuals.jobIds,
+    });
     restoring.add(id);
     let temp;
     const context = new Context();
@@ -295,8 +308,9 @@ export function portableBookBackup({ fs, db, host, persistence, attachments, hom
       temp = await mkdtemp(join(home, '.portable-restore-'));
       await context.plugin(jsonl, { root: temp, compression: 'none', listConcurrency: 1 }).await();
       const staged = context.get('sessionPersistence');
-      for (const { header, inheritedEventCount, events } of sessions) {
+      for (const { header, inheritedEventCount, events: originalEvents } of sessions) {
         signal?.throwIfAborted();
+        const events = remapEvents(originalEvents);
         const target = {
           ...header,
           id: sessionIds.get(header.id),
@@ -341,6 +355,7 @@ export function portableBookBackup({ fs, db, host, persistence, attachments, hom
       try {
         db.transactionSync(() => {
           for (const ancestor of ['/workspace', books]) directory(fs, ancestor);
+          visuals.insert(db, id);
           fs.mkdirSync(root);
           for (const folder of [...folders].sort()) fs.mkdirSync(root + '/' + folder);
           for (const [path, content] of contents) {

@@ -1138,6 +1138,119 @@ test('a fresh writing conversation takes exact, current excerpts from this book�
   );
 });
 
+test('long-book context finds distant live evidence, limits reads, and quotes only confirmed canon rows', () => {
+  const f = fixture({ proposalActor: { sessionId: 'new-chat' } });
+  const key = '沈澄';
+  const clue = '鹤灯早就熄灭了。';
+  const chapters = Array.from({ length: 36 }, (_, i) => {
+    const chapter = i + 1;
+    const path = 'chapters/entry-' + chapter + '.md';
+    const text =
+      chapter === 2
+        ? '一阵风。'.repeat(300) + '\r\n' + clue
+        : chapter === 34
+          ? '收起车票。'
+          : chapter === 35
+            ? '他叫住了沈澄。'
+            : chapter === 36
+              ? '沈澄还没发现的未来真相。'
+              : '第' + chapter + '段往事。';
+    create(f, path, '# 往事\r\n\r\n' + text);
+    return { chapter, chapterPath: path, title: '往事', summary: chapter === 2 ? '鹤灯' : '渡船' };
+  });
+  create(f, 'outline.json', JSON.stringify(chapters));
+  const live = {
+    id: 'a',
+    trust: 'confirmed',
+    name: key,
+    aliases: ['鹤灯'],
+    notes: '留意 } ] 和 "引号" 🌧️',
+    evidenceSources: [{ quote: clue, path: chapters[1].chapterPath }],
+  };
+  const stale = { name: key, notes: '不该取用' };
+  const canon = create(
+    f,
+    'canon.json',
+    '\uFEFF' +
+      JSON.stringify({
+        other: { characters: [{ ...stale, trust: 'manual' }] },
+        characters: [
+          { ...stale, trust: 'auto', confirmed: true },
+          { ...stale, trust: 'manual', sourceChapter: 36 },
+          live,
+          { ...stale, trust: 'manual', deleted: true },
+          {
+            ...stale,
+            trust: 'confirmed',
+            evidenceSources: [{ path: chapters[2].chapterPath, quote: '不存在' }],
+          },
+          { ...stale, trust: 'manual', evidenceSources: [{ path: chapters[35].chapterPath, quote: key }] },
+          { ...stale, trust: 'manual', sourceChapter: 88 },
+        ],
+      }),
+  );
+  const reads = [];
+  const read = f.fs.readFileSync;
+  f.fs.readFileSync = (path, ...args) => {
+    if (path.startsWith(root + '/chapters/') && !path.endsWith('entry-35.md')) reads.push(path);
+    return read(path, ...args);
+  };
+  const task = f.run({
+    kind: 'agentPrepare',
+    request: { instruction: '沈澄当时怎么说的？', path: chapters[34].chapterPath },
+    requestKey: 'distant-canon',
+  });
+  const refs = task.task.references;
+  assert.deepEqual(
+    refs.filter((r) => r.role === 'prior-prose').map((r) => r.chapter),
+    [34, 2],
+  );
+  assert.ok(reads.length <= 6);
+  assert.ok(!reads.includes(root + '/' + chapters[35].chapterPath));
+  const confirmed = refs.filter((r) => r.role === 'confirmed-canon');
+  assert.equal(confirmed.length, 1);
+  assert.deepEqual(JSON.parse(confirmed[0].excerpt), live);
+  assert.equal(confirmed[0].hash, canon.hash);
+  assert.ok(refs.reduce((n, r) => n + r.excerpt.length, 0) <= 3650);
+  for (const r of refs) {
+    const original = new TextDecoder('utf-8', { ignoreBOM: true }).decode(read(r.path));
+    assert.equal(original.slice(r.start, r.end), r.excerpt);
+  }
+  assert.match(refs.at(-1).excerpt, /鹤灯早就熄灭了/);
+  assert.doesNotMatch(JSON.stringify(refs), /不该取用|未来真相/);
+  f.fs.unlinkSync(root + '/' + chapters[1].chapterPath);
+  const next = f.run({ kind: 'agentProposal', action: 'inspect', id: task.proposalId });
+  assert.doesNotMatch(JSON.stringify(next.task.references), /confirmed-canon|鹤灯早就熄灭了|不该取用/);
+});
+
+test('topic ranking consults the existing outline without copying it, and skips duplicate excerpts', () => {
+  const f = fixture({ proposalActor: { sessionId: 'topic-chat' } });
+  const chapters = Array.from({ length: 14 }, (_, index) => {
+    const chapter = index + 1;
+    const text = chapter === 1 ? '雾港只开放北门。' : chapter === 13 ? '雾港的列车开了。' : '寻常一夜。';
+    const file = create(f, 'chapters/' + chapter + '.md', '# 标题\n\n' + text);
+    return { chapter, chapterPath: file.path, summary: chapter === 1 ? '雾港的暗号' : '月色' };
+  });
+  create(f, 'outline.json', JSON.stringify(chapters));
+  create(f, 'setting.md', '同一条设定。');
+  create(f, 'notes/story-plan.md', '同一条设定。');
+  create(f, 'canon.json', '{"characters":[{"name":"雾港","trust":"auto"}]}');
+  const request = { instruction: '他们重返雾港', path: chapters.at(-1).chapterPath };
+  const ranked = f.run({ kind: 'agentPrepare', request, requestKey: 'ranked' }).task.references;
+  assert.deepEqual(
+    ranked.filter((r) => r.role === 'prior-prose').map((r) => r.chapter),
+    [13, 1],
+  );
+  assert.equal(ranked.filter((r) => r.excerpt === '同一条设定。').length, 1);
+  assert.doesNotMatch(JSON.stringify(ranked), /暗号|confirmed-canon/);
+  const free = f.run({
+    kind: 'agentPrepare',
+    request: { ...request, without_outline: true },
+    requestKey: 'free',
+  }).task.references;
+  assert.doesNotMatch(JSON.stringify(free), /北门|暗号|story-direction/);
+});
+
 test('plain author requests get the last-read clue before preparing a write when the chapter is implicit', () => {
   const f = fixture({ proposalActor: { sessionId: 'native-author' } });
   const first = create(f, 'chapters/first.md', '# 开端\n\n钟敲了两下。');

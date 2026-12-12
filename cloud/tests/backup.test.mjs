@@ -44,8 +44,7 @@ async function fixture() {
     }
     const path = new URL(url, 'https://novel.example').searchParams.get('path');
     if (init.method === 'PUT') {
-      // Pinned native API accepts UTF-8 and consumes one leading BOM.
-      files.set(path, encoder.encode(new TextDecoder('utf-8', { fatal: true }).decode(init.body)));
+      files.set(path, new Uint8Array(init.body));
       return Response.json({ ok: true });
     }
     reads.set(path, (reads.get(path) ?? 0) + 1);

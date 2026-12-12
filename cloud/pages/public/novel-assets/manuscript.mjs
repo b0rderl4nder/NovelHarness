@@ -16,7 +16,14 @@ import { createConflictEditor } from './merge-editor.mjs';
 import { mixedEndings } from './editor-text.mjs';
 import { createProseEditor } from './prose-editor.mjs';
 import { illustrationEntries } from '../../../worker/shared/illustrations.mjs';
-import { readDraft, writeDraft, settleDraft } from './draft-cache.mjs';
+import {
+  readDraft,
+  writeDraft,
+  settleDraft,
+  discardDraft,
+  pendingChapterPaths,
+  assertBookSaved,
+} from './draft-cache.mjs';
 import { normalizeReadingPosition } from '../../../worker/shared/reading-position.mjs';
 import { createChapterNavigation } from './chapter-navigation.mjs';
 import { createContentManagement } from './content-management.mjs';
@@ -163,6 +170,28 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     const [selection, setSelection] = useState(null);
     const [legacyAlternative, setLegacyAlternative] = useState(null);
     const [draftStatus, setDraftStatus] = useState(null);
+    const [manualSave, setManualSave] = useState(false);
+    const [pendingPaths, setPendingPaths] = useState([]);
+    const pendingRead = useRef(0);
+    function refreshPendingDrafts() {
+      const serial = ++pendingRead.current;
+      pendingChapterPaths(id)
+        .then((paths) => {
+          if (serial === pendingRead.current) setPendingPaths(paths);
+        })
+        .catch(() => {
+          // The editor shows recovery errors on read/write. Export checks
+          // independently and refuses to proceed when storage is unavailable.
+        });
+    }
+    useEffect(() => {
+      refreshPendingDrafts();
+      window.addEventListener('focus', refreshPendingDrafts);
+      return () => {
+        pendingRead.current++;
+        window.removeEventListener('focus', refreshPendingDrafts);
+      };
+    }, [id, document?.path]);
     const [newTitle, setNewTitle] = useState(''),
       [adding, setAdding] = useState(false);
     const [renaming, setRenaming] = useState(false),
@@ -186,11 +215,10 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     const liveOwner = useRef(null),
       followed = useRef(null),
       browsingTurn = useRef(null);
-    // Author input is contextual presentation, not a second request buffer.
-    // Structural/reference editors need the viewport; the original portal
-    // stays mounted and becomes visible again in prose or the assistant.
-    const showAuthorInput =
-      (panel === 'chapter' || !!liveCandidate) && !order && !history && !opening && !management;
+    const [illustrationHost, setIllustrationHost] = useState(null);
+    // Leave the native composer mounted. Open it only on demand, for an
+    // actively followed draft, or when DSH needs an answer (handled by Desk).
+    const showAuthorInput = !!liveCandidate && !order && !history && !opening && !management;
     useEffect(() => {
       if (embedded) appNavigation?.authorInput(showAuthorInput);
       return () => {
@@ -257,6 +285,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       reviewIdentity = useRef(null);
     const autoSaveFailure = useRef(null);
     const saving = useRef(new Map());
+    const backgroundFailures = useRef(new Map());
     const [reconnected, setReconnected] = useState(0);
     const historyOwner = useRef(null),
       body = useRef(null),
@@ -363,7 +392,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         throw error;
       }
       if (latest.candidate && !latest.candidate.editable) throw new Error('候选已变为只读，当前稿未修改。');
-      edit(current.version.text);
+      await stageManualDraft(latest, current.version.text, matches);
       closeHistory(true);
       setMessage('历史版本已载入编辑区；保存后才会恢复正文。');
     }
@@ -378,7 +407,10 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     const candidate = document?.candidate,
       canonCandidate = candidate?.target === 'canon.json';
     const mixedNewlines = React.useMemo(() => mixedEndings(document?.text ?? ''), [document?.text]);
-    state.current = { document, text, dirty, conflict, panel, management };
+    state.current = { document, text, dirty, conflict, panel, management, manualSave };
+    const otherDraft = pendingPaths.find(
+      (path) => !saving.current.has(path) && (path !== document?.path || !dirty || panel !== 'chapter'),
+    );
     const draftKey = (path) => 'novel-unsubmitted:' + id + ':' + path;
     const say = (error) =>
       setMessage(
@@ -529,6 +561,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           hash: active.document.hash,
           baseText: active.document.text,
           text: active.text,
+          manualSave: active.manualSave,
         });
         if (state.current.text !== active.text || state.current.document?.path !== active.document.path)
           throw new Error('草稿仍在变化，未切换；请稍后再试。');
@@ -563,6 +596,13 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         if (serial !== selectionRequest.current) return false;
         if (preserve && !initial && selected.current !== path) flushChapterDraft();
         setOpening(path);
+        // Navigating away is non-blocking. A rapid return to that same
+        // chapter must read the result of the outgoing write, not its old base.
+        const previous = saving.current.get(path);
+        if (previous) {
+          await previous.catch(() => {});
+          if (serial !== selectionRequest.current) return false;
+        }
         const [remote, local] = await Promise.all([
           localOnly
             ? { unavailable: true }
@@ -578,7 +618,9 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         const { saved, cacheError } = local;
         if (serial !== selectionRequest.current) return;
         const offline = !remote.value && (remote.unavailable || connectionFailure(remote.error));
-        if (!remote.value && (!offline || !validLocalDraft(saved)))
+        const deleted =
+          remote.error?.status === 404 && validLocalDraft(saved) && saved.text !== saved.baseText;
+        if (!remote.value && !deleted && (!offline || !validLocalDraft(saved)))
           throw remote.error ?? new Error('本机没有可恢复的草稿。');
         const value = remote.value ?? { path, text: saved.baseText, hash: saved.hash };
         selected.current = path;
@@ -594,6 +636,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           lastReference.current = path;
         setDocument(value);
         setText(value.text);
+        setManualSave(false);
         state.current = { document: value, text: value.text, dirty: false, conflict: null };
         setReview(null);
         setConflict(null);
@@ -603,20 +646,44 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         setLegacyAlternative(saved?.legacyAlternative ?? null);
         setDraftStatus(saved ? { path, text: saved.text, phase: saved.warning ? 'error' : 'saved' } : null);
         try {
-          if (validLocalDraft(saved) && saved.text !== value.text) {
+          if (validLocalDraft(saved) && saved.text !== saved.baseText && saved.text !== value.text) {
             setDocument({ ...value, text: saved.baseText, hash: saved.hash });
             setText(saved.text);
+            setManualSave(saved.manualSave === true);
+            const difference = deleted
+              ? { path, text: '', hash: null, deleted: true }
+              : saved.hash !== value.hash
+                ? value
+                : null;
             state.current = {
               document: { ...value, text: saved.baseText, hash: saved.hash },
               text: saved.text,
               dirty: saved.text !== saved.baseText,
-              conflict: saved.hash !== value.hash ? value : null,
+              manualSave: saved.manualSave === true,
+              conflict: difference,
             };
-            if (saved.hash !== value.hash) setConflict(value);
+            if (saved.otherPage) setDraftStatus({ path, text: saved.text, phase: 'saved', otherPage: true });
+            if (difference) setConflict(difference);
             setMessage(
-              saved.warning || (offline ? '连接中断，已打开本机草稿。' : '已恢复这台设备未保存的修改。'),
+              saved.warning ||
+                (saved.otherPage && '正在预览其他页面的恢复稿。') ||
+                backgroundFailures.current.get(path) ||
+                (offline ? '连接中断，已打开本机草稿。' : '已恢复这台设备未保存的修改。'),
             );
-          } else setMessage(saved?.warning || (cacheError ? cacheError.message : '已读取'));
+          } else {
+            if (
+              !offline &&
+              validLocalDraft(saved) &&
+              saved.text === value.text &&
+              saved.text !== saved.baseText
+            )
+              void settleDraft(draftKey(path), {
+                previousHash: saved.hash,
+                hash: value.hash,
+                text: value.text,
+              }).then(refreshPendingDrafts, say);
+            setMessage(saved?.warning || (cacheError ? cacheError.message : '已读取'));
+          }
         } catch {
           setMessage('已读取；本地草稿不可用，请及时保存。');
         }
@@ -831,14 +898,32 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       const current = state.current;
       if (
         !embedded ||
-        operation.current ||
+        current.manualSave ||
         current.conflict ||
         !current.dirty ||
         !current.document?.path.startsWith('chapters/') ||
         navigator.onLine === false
       )
         return;
-      void save(true, true).catch(() => {});
+      // Chapter navigation itself runs under perform(). Its operation flag
+      // must not suppress this independent, path-scoped background save.
+      void save(true, true)
+        .catch((error) => {
+          backgroundFailures.current.set(
+            current.document.path,
+            error.status === 409
+              ? '云端章节有变动，已保留本机稿，请核对。'
+              : '切章时保存失败，本机稿已保留。',
+          );
+          if (selected.current === current.document.path && pendingSelection.current === null) {
+            if (error.status === 409 && error.current !== undefined)
+              setConflict(
+                error.current ?? { path: current.document.path, text: '', hash: null, deleted: true },
+              );
+            say(error);
+          }
+        })
+        .finally(refreshPendingDrafts);
     }
     async function save(automatic = false, leaving = false) {
       const path = state.current.document?.path;
@@ -859,7 +944,8 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     }
     async function saveDocument(automatic, leaving) {
       const current = state.current;
-      if (!current.document || (automatic && (!current.dirty || current.conflict))) return;
+      if (!current.document || !current.dirty || (automatic && current.manualSave)) return;
+      if (current.conflict) throw new Error('请先核对云端版本并完成合并，再保存。');
       if (!leaving) setMessage(automatic ? '自动保存中…' : '正在保存…');
       let value;
       try {
@@ -889,13 +975,16 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         }
       }
       autoSaveFailure.current = null;
+      backgroundFailures.current.delete(value.path);
       if (selected.current === value.path && state.current.document?.hash === current.document.hash) {
         state.current = {
           ...state.current,
           document: value,
           conflict: null,
           dirty: state.current.text !== value.text,
+          manualSave: current.manualSave && state.current.text !== value.text,
         };
+        setManualSave(state.current.manualSave);
         setDocument(value);
         setConflict(null);
         if (!leaving)
@@ -921,6 +1010,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
               : '旧版本已保存，当前新修改尚未保存；本机缓存异常，请下载备份。',
           );
       }
+      if (!leaving && value.path.startsWith('chapters/')) refreshPendingDrafts();
       if (!automatic) await loadList();
     }
     function edit(value) {
@@ -928,9 +1018,19 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       const base = state.current.document;
       state.current = { ...state.current, text: value, dirty: value !== base.text };
       if (!busy) setMessage('未保存');
+      if (base.path.startsWith('chapters/') && value === base.text) {
+        setManualSave(false);
+        setMessage('已还原为原稿');
+      }
       setDraftStatus({ path: base.path, text: value, phase: 'pending' });
-      writeDraft(draftKey(base.path), { hash: base.hash, baseText: base.text, text: value })
+      writeDraft(draftKey(base.path), {
+        hash: base.hash,
+        baseText: base.text,
+        text: value,
+        manualSave: state.current.manualSave,
+      })
         .then(() => {
+          if (value === base.text && base.path.startsWith('chapters/')) refreshPendingDrafts();
           if (state.current.document?.path === base.path && state.current.text === value)
             setDraftStatus({ path: base.path, text: value, phase: 'saved' });
         })
@@ -938,6 +1038,79 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           if (state.current.document?.path === base.path && state.current.text === value)
             setDraftStatus({ path: base.path, text: value, phase: 'error' });
         });
+    }
+    const otherPageDraft =
+      draftStatus?.otherPage && draftStatus.path === document?.path && draftStatus.text === text;
+    async function discardLocalChanges(removeOther = false) {
+      const current = state.current,
+        path = current.document?.path;
+      if (
+        !current.dirty ||
+        !path ||
+        (otherPageDraft
+          ? removeOther &&
+            !window.confirm('删除其他页面留下的这份恢复稿？如果原页面仍在编辑，请先取消。此操作无法撤销。')
+          : !window.confirm('放弃当前这份本机修改？已保存的书稿和其他页面的修改会保留。'))
+      )
+        return;
+      if (!otherPageDraft || removeOther)
+        await discardDraft(
+          draftKey(path),
+          {
+            hash: current.document.hash,
+            baseText: current.document.text,
+            text: current.text,
+          },
+          { removeOther },
+        );
+      if (current.text !== state.current.text || path !== state.current.document?.path)
+        throw new Error('编辑区已变化，新修改仍保留。');
+      backgroundFailures.current.delete(path);
+      const latest = current.conflict ?? current.document;
+      setManualSave(false);
+      setConflict(null);
+      setSelection(null);
+      setDocument(latest.deleted ? null : latest);
+      setText(latest.deleted ? '' : latest.text);
+      if (latest.deleted) selected.current = null;
+      setDraftStatus(null);
+      setMessage(
+        otherPageDraft
+          ? removeOther
+            ? '已退出预览，请核对剩余恢复稿。'
+            : '已退出预览，其他页面的草稿仍保留。'
+          : '已放弃当前本机修改。',
+      );
+      refreshPendingDrafts();
+    }
+    async function stageManualDraft(latest, value, matches) {
+      // Both merges and restored versions are previews until explicit Save.
+      // Durably stage the flag together with the draft before changing views.
+      try {
+        await writeDraft(draftKey(latest.path), {
+          hash: latest.hash,
+          baseText: latest.text,
+          text: value,
+          manualSave: true,
+        });
+      } catch {
+        throw new Error('本机草稿保存失败，未载入修改；请先下载本机稿。');
+      }
+      if (!matches()) throw new Error('草稿保存期间版本或本机稿发生变化，未载入旧结果。');
+      state.current = {
+        ...state.current,
+        document: latest,
+        text: value,
+        dirty: value !== latest.text,
+        manualSave: value !== latest.text,
+        conflict: null,
+      };
+      setManualSave(state.current.manualSave);
+      setDocument(latest);
+      setText(value);
+      setDraftStatus({ path: latest.path, text: value, phase: 'saved' });
+      setSelection(null);
+      setConflict(null);
     }
     async function adoptMerge(merged, frame, manual = false) {
       const matches = () => {
@@ -957,19 +1130,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         setConflict(latest);
         throw new Error('云端再次更新，未应用旧合并；请重新对比。');
       }
-      // Rebase the SAME local-draft record before changing its editor baseline.
-      // Refuse on quota errors instead of losing the only restart-safe copy.
-      try {
-        await writeDraft(draftKey(frame.path), { hash: latest.hash, baseText: latest.text, text: merged });
-      } catch {
-        throw new Error('本机草稿保存失败，未应用合并；请先下载本机稿。');
-      }
-      if (!matches()) throw new Error('草稿保存期间版本或本机稿发生变化，未载入旧合并。');
-      setDocument(latest);
-      setText(merged);
-      setDraftStatus({ path: frame.path, text: merged, phase: 'saved' });
-      setSelection(null);
-      setConflict(null);
+      await stageManualDraft(latest, merged, matches);
       setMessage(
         manual
           ? '已采用云端作为新基线，本机内容保留；手工合并后再保存。'
@@ -1053,22 +1214,8 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
               ? '章纲标题已保存，关联正文标题同步；路径和章号未变。'
               : '标题已保存，正文路径和章节编号未变。',
           );
-          // A clean recovery checkpoint also retires any old clean cached text.
-          // Input after this point uses the new baseline, never an old title.
-          try {
-            await writeDraft(draftKey(value.path), {
-              hash: value.hash,
-              baseText: value.text,
-              text: value.text,
-            });
-            await settleDraft(draftKey(value.path), {
-              previousHash: value.hash,
-              hash: value.hash,
-              text: value.text,
-            });
-          } catch {
-            setMessage('标题已保存；本机草稿缓存异常，请下载当前稿备份。');
-          }
+          // A clean title edit must never replace another tab's recovery data.
+          refreshPendingDrafts();
         }
       }
       await loadList();
@@ -1113,6 +1260,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     }
     async function start(mode, templateKey = 'write', reviewFocus = 'general') {
       if (state.current.dirty) throw new Error('请先保存当前正文，再让 AI 基于这个版本创作。');
+      await assertBookSaved(id);
       const send = nativeTask(ctx, sessionId, listing.book, { fromComposer: true });
       const instruction = send.instruction;
       let target = document;
@@ -1230,6 +1378,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     }
     async function startWritingRun(range, publication) {
       if (state.current.dirty) throw new Error('请先保存当前修改，再发起按纲连写。');
+      await assertBookSaved(id);
       const send = nativeTask(ctx, sessionId, listing.book, { fromComposer: true });
       const outline = await api('document', null, { path: 'outline.json' });
       if (state.current.dirty) throw new Error('准备期间有新修改，未创建连写；本机稿保留。');
@@ -1260,6 +1409,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     }
     async function resumeWritingRun(run) {
       if (state.current.dirty) throw new Error('请先保存当前修改，再继续连写。');
+      await assertBookSaved(id);
       if (run.originSessionId !== sessionId) throw new Error('请先打开本次连写的发起对话，再继续检查点。');
       // A resume does not reinterpret the frozen instruction or consume new intent.
       const send = nativeTask(ctx, sessionId, listing.book);
@@ -1291,6 +1441,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       );
     async function planOutline(range, instruction) {
       if (dirty) throw new Error('请先保存大纲，再基于这个版本发起规划。');
+      await assertBookSaved(id);
       const send = nativeTask(ctx, sessionId, listing.book);
       const proposal = await api('proposals', {
         path: 'outline.json',
@@ -1309,6 +1460,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       setMessage('正在规划，完成后直接保存；旧版本保留在历史中。');
     }
     async function resumeOutline() {
+      await assertBookSaved(id);
       const send = nativeTask(ctx, sessionId, listing.book);
       const current = await api('review', null, { id: review.proposal.id });
       if (current.current.hash !== current.proposal.baseHash || current.outline?.staleSources)
@@ -1476,6 +1628,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       if (
         !embedded ||
         !dirty ||
+        manualSave ||
         busy ||
         opening ||
         conflict ||
@@ -1500,7 +1653,19 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
           void perform(() => save(true));
       }, delay);
       return () => clearTimeout(timer);
-    }, [embedded, dirty, document?.path, text, busy, opening, conflict, management, history, reconnected]);
+    }, [
+      embedded,
+      dirty,
+      manualSave,
+      document?.path,
+      text,
+      busy,
+      opening,
+      conflict,
+      management,
+      history,
+      reconnected,
+    ]);
     useEffect(() => {
       const handler = (event) => {
         if (state.current.dirty) {
@@ -1718,145 +1883,196 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         ),
       ),
       h(
-        'nav',
-        { className: 'novel-ms-tabs', 'aria-label': '书稿区域', 'aria-busy': !!opening },
-        ...(embedded
-          ? [
-              ['chapter', '正文'],
-              ['chapter-outline', '本章章纲'],
-            ]
-          : [
-              ['chapter', '正文'],
-              ['outline', '大纲'],
-              ['run', '连写'],
-              ['reference', '设定'],
-              ['prompts', '提示词'],
-            ]
-        ).map(([key, label]) =>
-          h(
-            'button',
-            {
-              key,
-              type: 'button',
-              disabled:
-                busy ||
-                !listing ||
-                (key === 'chapter-outline' &&
-                  (!lastChapter.current || (panel === 'chapter' && document?.path !== lastChapter.current))),
-              'aria-pressed': view === key,
-              onClick: () => browsePanel(key),
-            },
-            label,
-          ),
-        ),
-        embedded || showDocumentTools
-          ? h(
+        'div',
+        { className: 'novel-workspace-header' },
+        h(
+          'nav',
+          { className: 'novel-ms-tabs', 'aria-label': '书稿区域', 'aria-busy': !!opening },
+          ...(embedded
+            ? [
+                ['chapter', '正文'],
+                ['chapter-outline', '本章章纲'],
+              ]
+            : [
+                ['chapter', '正文'],
+                ['outline', '大纲'],
+                ['run', '连写'],
+                ['reference', '设定'],
+                ['prompts', '提示词'],
+              ]
+          ).map(([key, label]) =>
+            h(
               'button',
               {
+                key,
                 type: 'button',
-                className: 'novel-ms-options-toggle',
-                disabled: busy || !listing,
-                'aria-label': '文稿选项',
-                'aria-expanded': documentOptions,
-                'aria-controls': documentOptions
-                  ? embedded
-                    ? workspaceMenuId
-                    : documentOptionsId
-                  : undefined,
-                onClick: () => setDocumentOptions(!documentOptions),
+                disabled:
+                  busy ||
+                  !listing ||
+                  (key === 'chapter-outline' &&
+                    (!lastChapter.current ||
+                      (panel === 'chapter' && document?.path !== lastChapter.current))),
+                'aria-pressed': view === key,
+                onClick: () => browsePanel(key),
               },
-              '更多',
-            )
-          : null,
-      ),
-      embedded && documentOptions
-        ? h(
-            'nav',
-            { id: workspaceMenuId, className: 'novel-workspace-more', 'aria-label': '书稿功能' },
-            ...[
-              ['outline', '大纲'],
-              ['run', '连写'],
-              ['reference', '设定'],
-              ['prompts', '提示词'],
-            ].map(([key, label]) =>
-              h(
+              label,
+            ),
+          ),
+          embedded && createPortal && !history && !order && !opening
+            ? h('div', { className: 'novel-illustration-host', ref: setIllustrationHost })
+            : null,
+          embedded || showDocumentTools
+            ? h(
                 'button',
                 {
-                  key,
                   type: 'button',
-                  disabled: busy,
-                  'aria-pressed': view === key,
-                  onClick: () => browsePanel(key),
+                  className: 'novel-ms-options-toggle',
+                  disabled: busy || !listing,
+                  'aria-label': '文稿选项',
+                  'aria-expanded': documentOptions,
+                  'aria-controls': documentOptions
+                    ? embedded
+                      ? workspaceMenuId
+                      : documentOptionsId
+                    : undefined,
+                  onClick: () => setDocumentOptions(!documentOptions),
                 },
-                label,
-              ),
-            ),
-          )
-        : null,
-      h(
-        'div',
-        { className: 'novel-workspace-status' },
-        h(
-          'div',
-          { className: 'novel-workspace-messages' },
-          document && panel === 'chapter'
-            ? h(
-                'span',
-                { className: 'novel-ms-count' },
-                illustrationEntries(text)
-                  .reduceRight((prose, entry) => prose.slice(0, entry.from) + prose.slice(entry.to), text)
-                  .replace(/\s/g, '').length + ' 字',
+                '更多',
               )
             : null,
-          h(
-            'div',
-            { className: 'novel-ms-status', role: 'status', 'aria-live': 'polite' },
-            opening ? '正在读取，可切换页面…' : message,
-            dirty && draftStatus?.path === document.path && draftStatus.text === text
-              ? ' · ' +
-                  (draftStatus.phase === 'pending'
-                    ? '本机草稿保存中'
-                    : draftStatus.phase === 'saved'
-                      ? '本机草稿已保留'
-                      : '本机草稿存储失败，请保存或下载本地稿。')
-              : '',
-          ),
-          h(NativeActivity, { ctx, sessionId }),
         ),
-        showDocumentTools && dirty
+        embedded && documentOptions
           ? h(
-              'div',
-              {
-                className: 'novel-document-tools',
-                role: 'group',
-                'aria-label': '文稿操作',
-              },
-              dirty
-                ? h(
-                    'button',
-                    {
-                      'data-variant': 'primary',
-                      disabled: busy || (candidate && !candidate.editable),
-                      onClick: () => perform(save),
-                      'aria-label': candidate
-                        ? '保存候选'
-                        : panel === 'outline'
-                          ? document.path === DIRECTION_PATH
-                            ? '保存方向'
-                            : document.path === 'outline.json'
-                              ? '保存大纲'
-                              : '保存候选'
-                          : panel === 'prompts'
-                            ? '保存提示词'
-                            : panel === 'reference'
-                              ? '保存设定'
-                              : '保存正文',
-                    },
-                    busy && message === '正在保存…' ? '保存中…' : '保存',
-                  )
-                : null,
+              'nav',
+              { id: workspaceMenuId, className: 'novel-workspace-more', 'aria-label': '书稿功能' },
+              ...[
+                ['outline', '大纲'],
+                ['run', '连写'],
+                ['reference', '设定'],
+                ['prompts', '提示词'],
+              ].map(([key, label]) =>
+                h(
+                  'button',
+                  {
+                    key,
+                    type: 'button',
+                    disabled: busy,
+                    'aria-pressed': view === key,
+                    onClick: () => browsePanel(key),
+                  },
+                  label,
+                ),
+              ),
             )
           : null,
+        h(
+          'div',
+          { className: 'novel-workspace-status' },
+          h(
+            'div',
+            { className: 'novel-workspace-messages' },
+            document && panel === 'chapter'
+              ? h(
+                  'span',
+                  { className: 'novel-ms-count' },
+                  illustrationEntries(text)
+                    .reduceRight((prose, entry) => prose.slice(0, entry.from) + prose.slice(entry.to), text)
+                    .replace(/\s/g, '').length + ' 字',
+                )
+              : null,
+            h(
+              'div',
+              { className: 'novel-ms-status', role: 'status', 'aria-live': 'polite' },
+              opening ? '正在读取，可切换页面…' : message,
+              dirty && manualSave ? ' · 需手动保存' : '',
+              dirty && draftStatus?.path === document.path && draftStatus.text === text
+                ? ' · ' +
+                    (draftStatus.phase === 'pending'
+                      ? '本机草稿保存中'
+                      : draftStatus.phase === 'saved'
+                        ? '本机草稿已保留'
+                        : '本机草稿存储失败，请保存或下载本地稿。')
+                : '',
+            ),
+            otherDraft && listing && !history && !order && !management
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'novel-draft-alert',
+                    disabled: busy || !!opening,
+                    title:
+                      (listing.documents.find((row) => row.path === otherDraft)?.title || otherDraft) +
+                      ' · 打开本机草稿',
+                    onClick: () =>
+                      perform(async () => {
+                        if (await select(otherDraft)) setPanel('chapter');
+                        refreshPendingDrafts();
+                      }),
+                  },
+                  backgroundFailures.current.has(otherDraft) ? '保存失败 · 查看本机稿' : '查看未保存章节',
+                )
+              : null,
+            h(NativeActivity, { ctx, sessionId }),
+          ),
+          showDocumentTools && dirty
+            ? h(
+                'div',
+                {
+                  className: 'novel-document-tools',
+                  role: 'group',
+                  'aria-label': '文稿操作',
+                },
+                dirty
+                  ? h(
+                      'button',
+                      {
+                        'data-variant': 'primary',
+                        disabled: busy || (candidate && !candidate.editable),
+                        onClick: () => perform(save),
+                        'aria-label': candidate
+                          ? '保存候选'
+                          : panel === 'outline'
+                            ? document.path === DIRECTION_PATH
+                              ? '保存方向'
+                              : document.path === 'outline.json'
+                                ? '保存大纲'
+                                : '保存候选'
+                            : panel === 'prompts'
+                              ? '保存提示词'
+                              : panel === 'reference'
+                                ? '保存设定'
+                                : '保存正文',
+                      },
+                      busy && message === '正在保存…' ? '保存中…' : '保存',
+                    )
+                  : null,
+                manualSave || conflict
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        disabled: busy,
+                        onClick: () => perform(discardLocalChanges),
+                      },
+                      otherPageDraft ? '退出预览' : '放弃本机修改',
+                    )
+                  : null,
+                otherPageDraft
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        disabled: busy,
+                        'data-variant': 'danger',
+                        onClick: () => perform(() => discardLocalChanges(true)),
+                      },
+                      '删除这份恢复稿',
+                    )
+                  : null,
+              )
+            : null,
+        ),
       ),
       !listing
         ? null
@@ -2681,6 +2897,15 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                                                       rememberChapter(document.path, position, true);
                                                   }
                                                 : null,
+                                            renderIllustrationTools:
+                                              illustrationHost && createPortal
+                                                ? (buttons) =>
+                                                    createPortal(
+                                                      buttons,
+                                                      illustrationHost,
+                                                      'illustration-tools',
+                                                    )
+                                                : undefined,
                                             illustrationApi: document.path.startsWith('chapters/')
                                               ? api
                                               : null,

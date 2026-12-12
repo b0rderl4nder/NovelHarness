@@ -29,6 +29,7 @@ export function createProseEditor(React) {
     label = '书稿正文',
     revealLine = null,
     illustrationApi = null,
+    renderIllustrationTools = (buttons) => buttons,
     bookId = null,
     initialPosition = null,
     onPosition,
@@ -294,20 +295,26 @@ export function createProseEditor(React) {
       null,
       illustrationApi && !readOnly
         ? h(
-            'div',
-            { className: 'novel-illustration-toolbar' },
-            h(
-              'button',
-              { type: 'button', 'aria-haspopup': 'dialog', onClick: () => setToolsOpen(true) },
-              '▧ 插图',
-            ),
-            illustrationEntries(value).length
-              ? h(
+            React.Fragment,
+            null,
+            renderIllustrationTools(
+              h(
+                'div',
+                { className: 'novel-illustration-toolbar' },
+                h(
                   'button',
-                  { type: 'button', 'aria-pressed': hidden, onClick: () => setHidden(!hidden) },
-                  hidden ? '展开插图' : '收起插图',
-                )
-              : null,
+                  { type: 'button', 'aria-haspopup': 'dialog', onClick: () => setToolsOpen(true) },
+                  '▧ 插图',
+                ),
+                illustrationEntries(value).length
+                  ? h(
+                      'button',
+                      { type: 'button', 'aria-pressed': hidden, onClick: () => setHidden(!hidden) },
+                      hidden ? '展开插图' : '收起插图',
+                    )
+                  : null,
+              ),
+            ),
             h('input', {
               type: 'file',
               ref: fileInput,

@@ -8,6 +8,8 @@ test('unguessable signed visitor identity is scoped to one deployment', () => {
   const value = a.issue(),
     cookie = a.cookie(value, true);
   assert.equal(a.read(cookie), value.split('.')[0]);
+  assert.equal(a.renew(a.read(cookie), true), cookie);
+  assert.match(a.renew(a.read(cookie), false), /Max-Age=31536000$/);
   assert.equal(b.read(cookie), null);
   assert.equal(visitorIdentity('other-secret', 'first').read(cookie), null);
   assert.equal(a.read(cookie.replace(value[0], value[0] === 'a' ? 'b' : 'a')), null);

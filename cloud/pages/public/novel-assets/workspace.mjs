@@ -129,7 +129,7 @@ export function makeWorkspaceClient(fetcher = fetch) {
     if ((await find('l')).length) throw new Error('本书含符号链接，请先在 DSH 中处理；不会读取书外文件。');
     const absolute = await find('f');
     if (!absolute.length || absolute.length > BACKUP_FILE_COUNT)
-      throw new Error('本书为空或超过 2048 文件备份上限。');
+      throw new Error('本书为空或超过备份文件上限。');
     const paths = absolute
       .map((path) => {
         if (!path.startsWith(root + '/')) throw new Error('扫描返回了书外路径，备份已停止。');
@@ -158,6 +158,36 @@ export function makeWorkspaceClient(fetcher = fetch) {
       throw new Error('作品身份来源不一致，未生成备份。');
     return value;
   }
+  async function catalog(trash, signal, onUnavailable) {
+    const books = [],
+      seen = new Set(),
+      unavailable = [];
+    let cursor = '';
+    do {
+      signal?.throwIfAborted();
+      const query = new URLSearchParams();
+      if (trash) query.set('trash', '1');
+      if (cursor) query.set('after', cursor);
+      const response = await call('/api/novels' + (query.size ? '?' + query : ''), { signal });
+      if (!response.ok)
+        throw new Error('无法读取' + (trash ? '回收站' : '书库') + '（HTTP ' + response.status + '）。');
+      const result = await response.json();
+      if (!Array.isArray(result.books) || result.books.length > 100)
+        throw new Error('书库扫描未完整完成，请重试。');
+      for (const book of result.books) {
+        if (!validId(book?.id)) throw new Error('书库含未知标识，未继续读取。');
+        if (seen.has(book.id)) throw new Error('书库含重复作品标识。');
+        seen.add(book.id);
+        books.push(parseManifest(JSON.stringify(book), book.id));
+      }
+      unavailable.push(...(result.unavailable ?? []));
+      if (result.nextCursor != null && (!validId(result.nextCursor) || result.nextCursor <= cursor))
+        throw new Error('书库分页位置异常，请刷新。');
+      cursor = result.nextCursor;
+    } while (cursor);
+    onUnavailable?.(unavailable);
+    return books;
+  }
   return {
     identity(id, { signal } = {}) {
       return identity(id, signal);
@@ -182,25 +212,11 @@ export function makeWorkspaceClient(fetcher = fetch) {
         throw new Error('新建小说收据不一致，未打开其他作品。');
       return { ...value, book };
     },
-    async list(signal) {
-      const response = await call('/api/novels', { signal });
-      if (!response.ok) throw new Error(`无法读取书库（HTTP ${response.status}）。`);
-      const result = await response.json();
-      if (!Array.isArray(result.books) || result.books.length > 100)
-        throw new Error('书库扫描未完整完成，请重试。');
-      const books = result.books.map((book) => {
-        if (!validId(book?.id)) throw new Error('书库含未知标识，未继续读取。');
-        return parseManifest(JSON.stringify(book), book.id);
-      });
-      if (new Set(books.map((book) => book.id)).size !== books.length)
-        throw new Error('书库含重复作品标识。');
-      return books;
+    list(signal, onUnavailable) {
+      return catalog(false, signal, onUnavailable);
     },
-    async trash({ signal } = {}) {
-      const response = await call('/api/novels?trash=1', { signal });
-      const value = await response.json();
-      if (!response.ok || !Array.isArray(value.books)) throw new Error(value.error || '回收站读取失败。');
-      return value.books.map((book) => parseManifest(JSON.stringify(book), book.id));
+    trash({ signal, onUnavailable } = {}) {
+      return catalog(true, signal, onUnavailable);
     },
     async lifecycle(id, data, { signal } = {}) {
       if (!validId(id)) throw new Error('小说标识无效。');
@@ -256,6 +272,21 @@ export function makeWorkspaceClient(fetcher = fetch) {
       signal?.throwIfAborted();
       return backup;
     },
+    async readEditionSnapshot({ id, signal, includeImages }) {
+      if (!validId(id)) throw new Error('成稿来源无效。');
+      const response = await call('/api/novels/' + id + '/edition' + (includeImages ? '?images=1' : ''), {
+        signal,
+      });
+      const result = await response.json().catch(() => null);
+      if (
+        !response.ok ||
+        result?.id !== id ||
+        result.consistency !== 'transaction' ||
+        !result.chapters?.length
+      )
+        throw new Error(result?.error || '未获得完整的本书快照，导出已停止。');
+      return result;
+    },
     async portableBackup(id, { signal } = {}) {
       if (!validId(id)) throw new Error('小说标识无效。');
       const response = await call('/api/novels/' + id + '/portable-backup', { signal });
@@ -280,7 +311,7 @@ export function makeWorkspaceClient(fetcher = fetch) {
         throw new Error(result?.error || '恢复未完成，请刷新书库后重试。');
       return { ...result, book: parseManifest(JSON.stringify(result.book), result.book.id) };
     },
-    async import(bundle, { signal, onProgress = () => {} } = {}) {
+    async import(bundle, { signal, onProgress = () => {}, atomic = false } = {}) {
       const { manifest, files } = bundle;
       if (
         !validId(manifest.id) ||
@@ -290,7 +321,7 @@ export function makeWorkspaceClient(fetcher = fetch) {
         throw new Error('无效的导入包。');
       const root = manifest.root;
       const marker = `${root}/book.json`;
-      let existing = await read(marker, signal);
+      let existing = atomic && !bundle.backup ? null : await read(marker, signal);
       if (existing !== null) {
         const book = parseManifest(existing, manifest.id);
         if (book.fingerprint !== manifest.fingerprint) throw new Error('项目标识冲突，未覆盖已有小说。');
@@ -317,6 +348,32 @@ export function makeWorkspaceClient(fetcher = fetch) {
       }
       const markerText = JSON.stringify(manifest, null, 2);
       if (new TextEncoder().encode(markerText).length > FILE_LIMIT) throw new Error('导入收据过大。');
+      if (atomic && !bundle.backup) {
+        const source = files
+          .filter((file) => file.kind === 'archive')
+          .map((file) => file.content)
+          .join('');
+        if (!source) throw new Error('缺少导入原档，未上传。');
+        const response = await call('/api/novels/' + manifest.id + '/import', {
+          method: 'POST',
+          signal,
+          headers: { 'content-type': 'application/json' },
+          body: source,
+        });
+        // A legacy Worker may have only the file API. Never retry an ambiguous
+        // failure as a second upload. The old path rechecks the receipt per file.
+        if (response.status === 404 || response.status === 405) await response.body?.cancel();
+        else {
+          const result = await response.json().catch(() => null);
+          if (
+            !response.ok ||
+            result?.book?.fingerprint !== manifest.fingerprint ||
+            typeof result.alreadyImported !== 'boolean'
+          )
+            throw new Error(result?.error || '未收到导入收据，可用同一文件安全重试。');
+          return { ...result, book: parseManifest(JSON.stringify(result.book), manifest.id) };
+        }
+      }
       for (let index = 0; index < files.length; index++) {
         signal?.throwIfAborted();
         const file = files[index],

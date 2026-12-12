@@ -11,42 +11,21 @@ export function createIllustrationGallery(React) {
   const h = React.createElement;
   function Thumbnail({ item, urlFor, read, ...button }) {
     const [fallback, setFallback] = React.useState(null);
-    const ref = React.useRef(null);
-    React.useEffect(() => {
-      if (urlFor) return;
-      let active = true;
-      const load = () =>
-        read(item.imagePath)
-          .then(({ data }) => {
-            if (active) setFallback(data);
-          })
-          .catch(() => {});
-      const observer = new IntersectionObserver((entries) => {
-        if (entries.some(({ isIntersecting }) => isIntersecting)) {
-          observer.disconnect();
-          void load();
-        }
-      });
-      observer.observe(ref.current);
-      return () => {
-        active = false;
-        observer.disconnect();
-      };
-    }, [item.imagePath, urlFor, read]);
     return h(
       'button',
-      { ...button, type: 'button', ref, className: 'novel-gallery-thumb' },
+      { ...button, type: 'button', className: 'novel-gallery-thumb' },
       h(
         'span',
         { className: 'novel-gallery-frame' },
-        urlFor || fallback
-          ? h('img', {
-              alt: '',
-              loading: 'lazy',
-              decoding: 'async',
-              src: urlFor?.(item.imagePath) ?? fallback,
-            })
-          : null,
+        h('img', {
+          alt: '',
+          loading: 'lazy',
+          decoding: 'async',
+          src: fallback ?? urlFor(item.imagePath) + '?size=thumb',
+          onError: () => {
+            if (!fallback) read(item.imagePath).then(({ data }) => setFallback(data)).catch(() => {});
+          },
+        }),
       ),
       h('span', null, item.title),
     );
@@ -72,19 +51,7 @@ export function createIllustrationGallery(React) {
     const request = React.useRef(null);
     const lightbox = React.useRef(null);
     const base = '/api/novels/' + bookId;
-    const urlFor = React.useMemo(
-      () =>
-        supportsBatches
-          ? (path) =>
-              base +
-              '/image-preview/' +
-              path
-                .split('/')
-                .at(-1)
-                .replace(/\.json$/, '')
-          : null,
-      [base, supportsBatches],
-    );
+    const urlFor = (path) => base + '/image-preview/' + path.split('/').at(-1).replace(/\.json$/, '');
     const read = React.useCallback(
       (path) => api('illustrations', null, { action: 'read', imagePath: path }),
       [api],
@@ -149,6 +116,45 @@ export function createIllustrationGallery(React) {
       setPage(null);
       setSection(next);
     }
+    async function checkJob(job, abandon = false) {
+      if (busy) return;
+      if (abandon && !window.confirm(
+        '放弃跟踪「' + job.caption + '」？远端任务可能仍在运行，重新生成可能重复计费。已有插图会保留，不会自动重试。',
+      )) return;
+      const signal = request.current.signal;
+      setBusy(true);
+      setNotice('正在核对 ComfyUI 队列和历史…');
+      try {
+        const response = await fetch(base + '/image-jobs/' + job.id + (abandon ? '?action=abandon' : ''), {
+          method: 'POST',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          credentials: 'same-origin',
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '暂时无法核对。');
+        if (signal.aborted) return;
+        window.dispatchEvent(new CustomEvent('novel-image-job-updated', { detail: result }));
+        setNotice({
+          unknown: '仍未找到回执。可稍后核对，或放弃此单后再请助手生成。',
+          abandoned: '已放弃跟踪，可以请助手重新生成。',
+          submitting: '任务仍在提交中，请稍后核对。',
+          recovering: '系统正在核对回执，请稍后再看。',
+          queued: '已找回任务，仍在排队。',
+          generating: '已找回任务，正在生成。',
+          retrying: '已找回回执，暂时无法同步图片。',
+          'character-options': '人设图已找回，请选择定妆。',
+          ready: '已找回插图。',
+        }[result.status] ?? '已找到回执，但未取到成图。');
+        if (result.status !== 'unknown') {
+          setPicked(null);
+          setVersion((value) => value + 1);
+        }
+      } catch (error) {
+        if (!signal.aborted) setNotice(error.name === 'TimeoutError' ? '核对超时，请刷新图集重试。' : error.message);
+      } finally {
+        if (!signal.aborted) setBusy(false);
+      }
+    }
     async function apply() {
       if (!picked || busy) return;
       const { item, character } = picked;
@@ -203,7 +209,7 @@ export function createIllustrationGallery(React) {
       const trigger = event.currentTarget;
       try {
         const { imagePath, title } = picked.item;
-        const src = urlFor ? urlFor(imagePath) : (await read(imagePath)).data;
+        const src = supportsBatches ? urlFor(imagePath) : (await read(imagePath)).data;
         if (dialog.current?.open) lightbox.current = openIllustrationLightbox(src, title, trigger);
       } catch (error) {
         setNotice(error.message);
@@ -259,6 +265,18 @@ export function createIllustrationGallery(React) {
         h(
           'div',
           { className: 'novel-gallery-content', 'aria-busy': busy },
+          ...(page?.unconfirmed ?? []).map((job) =>
+            h('section', { key: job.id, className: 'novel-gallery-batch' },
+              h('h3', null,
+                job.character ? job.character.name + ' · ' + visualLabels[job.character.visualType ?? 'legacy'] + '人设' : job.caption,
+                h('small', null, ' · 未收到回执'),
+              ),
+              h('div', { className: 'novel-gallery-selection' },
+                h('button', { type: 'button', disabled: busy, onClick: () => checkJob(job) }, '核对任务'),
+                h('button', { type: 'button', disabled: busy, onClick: () => checkJob(job, true) }, '放弃此单'),
+              ),
+            ),
+          ),
           ...groups.map((batch) =>
             h(
               'section',
@@ -300,7 +318,7 @@ export function createIllustrationGallery(React) {
               ),
             ),
           ),
-          !groups.length && !busy && !notice ? h('p', null, '这一类暂无插画。') : null,
+          !groups.length && !page?.unconfirmed?.length && !busy && !notice ? h('p', null, '这一类暂无插画。') : null,
           busy && !page ? h('p', { role: 'status' }, '正在载入图集…') : null,
           page?.nextCursor
             ? h('button', { type: 'button', disabled: busy, onClick: more }, '加载更多')
@@ -340,8 +358,7 @@ export function createIllustrationGallery(React) {
                   !picked ||
                   busy ||
                   (!!character &&
-                    (!character.candidates.includes(picked.item.imagePath) ||
-                      character.candidates.length < 2 ||
+                    ((!character.chosen && character.candidates.length < 2 && character.candidates.includes(picked.item.imagePath)) ||
                       character.chosen === picked.item.imagePath)),
               },
               character ? '设为' + visualLabels[character.visualType ?? 'legacy'] + '定妆' : '插入正文',

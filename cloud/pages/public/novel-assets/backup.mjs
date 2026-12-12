@@ -6,7 +6,7 @@ export const BACKUP_FORMAT = 'novel-harness-workspace-backup-v1';
 export const BACKUP_LIMIT = 64 * 1024 * 1024;
 export const BACKUP_JSON_LIMIT = 90 * 1024 * 1024;
 export const TRANSFER_FILE_LIMIT = 1024 * 1024;
-export const BACKUP_FILE_COUNT = 2048;
+export const BACKUP_FILE_COUNT = 8192;
 const encoder = new TextEncoder();
 
 export function contentBytes(content) {
@@ -24,14 +24,7 @@ export function wireBytes(content) {
   } catch {
     throw new Error('备份包含非 UTF-8 文件，本版不能自动恢复；原备份完整保留，未上传。');
   }
-  // The pinned diagnostic PUT decodes UTF-8 and consumes one BOM. Send a second
-  // BOM only when necessary so the persisted original bytes remain unchanged.
-  if (bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191) {
-    const body = new Uint8Array(bytes.length + 3);
-    body.set([239, 187, 191]);
-    body.set(bytes, 3);
-    return body;
-  }
+  // Native workspace PUT persists the supplied bytes verbatim, including BOM.
   return bytes;
 }
 function base64(bytes) {

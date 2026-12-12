@@ -6,6 +6,7 @@ import { chromium } from '@playwright/test';
 import { startAnonymousServer } from './server.mjs';
 import { makeBookBundle } from '../pages/public/novel-assets/bundle.mjs';
 import { verifyWritingUi } from './ui-scenario.mjs';
+import { verifyDraftContinuity } from './draft-continuity-scenario.mjs';
 import { verifySharedUi } from './shared-ui-scenario.mjs';
 import {
   clickSidebarEntry,
@@ -270,6 +271,14 @@ try {
         await page.evaluate(() => window.dispatchEvent(new Event('online')));
         await expect.poll(async () => (await latest()).text, { timeout: 10000 }).toBe(local);
         report.writingContinuity = { automaticSave: true, crossDeviceCaret: true, resumedLocalDraft: true };
+        report.draftContinuity = await verifyDraftContinuity({
+          page,
+          context,
+          origin: app.origin,
+          bookId: bundle.manifest.id,
+          open,
+          dismissNativeNotices,
+        });
       } catch (error) {
         // This browser contains synthetic fixtures only. Keep UI state, never
         // cookies, credentials, network headers or conversation contents.

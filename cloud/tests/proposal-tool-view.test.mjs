@@ -91,13 +91,16 @@ test('a generated thumbnail uses the stored asset and reports its intrinsic dime
         type: 'text',
         text: JSON.stringify({
           bookId,
-          images: [{ imagePath: 'illustrations/' + '1'.repeat(64) + '.json', label: '票务窗口' }],
+          images: [{ imagePath: 'illustrations/' + '1'.repeat(64) + '.json', label: '票务窗口', width: 1024, height: 640 }],
         }),
       },
     ],
   };
   assert.deepEqual(resultImages(JSON.parse(root.content[0].text), '/workspace/novels/other'), []);
   assert.equal(turnImageResults([{ root }, { root }], cwd).images.length, 1);
+  assert.equal(turnImageResults([{ root }]).images.length, 0);
+  assert.equal(ImageView({ toolName: 'novel_generate_image', block: root }), null);
+  assert.equal(ImageView({ toolName: 'novel_generate_image', block: root, cwd: cwd + '-copy' }), null);
   const tool = ImageView({ toolName: 'novel_generate_image', block: root, cwd });
   assert.equal(tool.children.length, 1);
   const candidate = tool.children.find((child) => typeof child?.type === 'function');
@@ -106,11 +109,11 @@ test('a generated thumbnail uses the stored asset and reports its intrinsic dime
   assert.equal(trigger.type, 'button');
   assert.equal(trigger.props['aria-label'], '放大插图：票务窗口');
   const image = trigger.children[0];
-  assert.equal(image.props.src, src);
+  assert.equal(image.props.src, src + '?size=chat');
   assert.equal(image.props.loading, 'lazy');
   assert.equal(image.props.decoding, 'async');
   assert.equal(trigger.props.disabled, true);
-  image.props.onLoad({ currentTarget: { naturalWidth: 1024, naturalHeight: 640 } });
+  image.props.onLoad({ currentTarget: { naturalWidth: 640, naturalHeight: 400 } });
   const [loadedTrigger, caption] = candidate.type(candidate.props).children;
   assert.equal(loadedTrigger.props.disabled, false);
   assert.deepEqual(caption.children, ['票务窗口 · 1024 × 640']);
@@ -163,6 +166,7 @@ test('turnaround options stay in one review card instead of appearing as ordinar
   );
   assert.equal(result.images.length, 1);
   assert.equal(turnImageResults([proposal], '/workspace/novels/other').sheets.length, 0);
+  assert.equal(turnImageResults([proposal]).sheets.length, 0);
 });
 
 test('the original chat turn resolves a queued receipt into an inline character review', async (t) => {
@@ -183,11 +187,12 @@ test('the original chat turn resolves a queued receipt into an inline character 
       content: [{ type: 'text', text: JSON.stringify(receipt) }],
     },
   };
-  let Tail, mount, state, resolveState;
+  let Tail, mount, state, resolveState, cwd;
   const updated = new Promise((done) => (resolveState = done));
   installProposalToolViews(
     {
       effect: (fn) => fn(),
+      sessions: { list: { getSnapshot: () => ({ byId: { sample: { cwd } } }) } },
       slots: {
         inject: (name, register) => (name === 'tool.call.toolview' ? [...register()] : register()),
         register: ({ id }, component) => {
@@ -209,10 +214,17 @@ test('the original chat turn resolves a queued receipt into an inline character 
     },
   );
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(finished));
-  const tail = Tail({
+  const props = {
+    sessionId: 'sample',
     turn: { turn: 1 },
     chat: { getSnapshot: () => ({ nodes: { turnDataSource: () => ({ getSnapshot: () => [call] }) } }) },
-  });
+  };
+  assert.deepEqual(Tail(props).children, [null]);
+  cwd = '/workspace/novels/b-' + 'e'.repeat(32);
+  assert.deepEqual(Tail(props).children, [null]);
+  assert.equal(fetch.mock.callCount(), 0);
+  cwd = '/workspace/novels/' + bookId;
+  const tail = Tail(props);
   const pending = tail.children[0];
   assert.equal(pending.type(pending.props).children[0].children[0], 'ComfyUI 排队中');
   const dispose = mount();

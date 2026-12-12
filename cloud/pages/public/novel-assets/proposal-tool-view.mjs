@@ -6,15 +6,18 @@ import { characterSheetKey, characterSheets, createCharacterSheetReview } from '
 import { createRevisionRound } from './revision-round.mjs';
 import { makeDocumentClient } from './manuscript-core.mjs';
 
-const activeImageStatuses = ['queued', 'generating', 'retrying'];
+const activeImageStatuses = ['submitting', 'queued', 'generating', 'retrying', 'recovering'];
 const imageJobMessages = {
+  submitting: '正在提交给 ComfyUI',
+  recovering: '正在核对 ComfyUI 回执，请勿重复提交',
   queued: 'ComfyUI 排队中',
   generating: 'ComfyUI 生成中',
   retrying: '暂时无法同步插图，稍后自动重试',
   failed: 'ComfyUI 执行失败',
   'no-output': 'ComfyUI 已结束，未返回可保存的图片',
   unavailable: '当前无法找到原生图任务',
-  unknown: 'ComfyUI 尚未确认收到任务',
+  unknown: '未收到回执。请在插画图集的「生成批次」核对或放弃此单，避免重复生成。',
+  abandoned: '已放弃跟踪此单。远端任务可能仍在运行。',
 };
 
 // Presentation only, read directly from the ORIGINAL native Tool block and its
@@ -63,11 +66,17 @@ export function proposalToolModel(toolName, block) {
   };
 }
 
+// A receipt can predate a book restore. Never derive a network or navigation
+// target from the receipt until the current session confirms the same book.
+const belongsToSession = (result, cwd) =>
+  typeof result?.bookId === 'string' &&
+  /^b-[a-f0-9]{32}$/.test(result.bookId) &&
+  cwd?.replace(/\/$/, '') === '/workspace/novels/' + result.bookId;
+
 export function resultImages(result, cwd) {
   if (
-    !/^b-[a-f0-9]{32}$/.test(result?.bookId ?? '') ||
+    !belongsToSession(result, cwd) ||
     result.status === 'character-options' ||
-    (cwd && cwd.replace(/\/$/, '') !== '/workspace/novels/' + result.bookId) ||
     !Array.isArray(result.images)
   )
     return [];
@@ -85,11 +94,7 @@ export function turnImageResults(calls, cwd) {
   function visit(block) {
     if (block.name === 'novel_generate_image' && block.kind === 'tool-result' && !block.isError) {
       const { result } = proposalToolModel(block.name, block);
-      if (
-        /^b-[a-f0-9]{32}$/.test(result?.bookId ?? '') &&
-        /^[a-f0-9-]{36}$/.test(result?.jobId ?? '') &&
-        (!cwd || cwd.replace(/\/$/, '') === '/workspace/novels/' + result.bookId)
-      ) {
+      if (belongsToSession(result, cwd) && /^[a-f0-9-]{36}$/.test(result.jobId ?? '')) {
         const key = result.bookId + '/' + result.jobId;
         if (Object.hasOwn(imageJobMessages, result.status)) jobs.set(key, result);
         else if (result.images?.length) ready.add(key);
@@ -97,7 +102,7 @@ export function turnImageResults(calls, cwd) {
       for (const image of resultImages(result, cwd)) {
         if (!images.has(image.imagePath)) images.set(image.imagePath, image);
       }
-      for (const sheet of characterSheets(result, cwd)) {
+      for (const sheet of belongsToSession(result, cwd) ? characterSheets(result, cwd) : []) {
         const key = sheet.bookId + ':' + characterSheetKey(sheet.character);
         const previous = sheets.get(key);
         if (!previous || result.images?.length || !previous.candidates.length) sheets.set(key, sheet);
@@ -126,8 +131,7 @@ export function turnRevisionResult(calls, cwd) {
       const revision = proposalToolModel(block.name, block).result?.revisionRound;
       if (
         /^[a-f0-9]{64}$/.test(revision?.id ?? '') &&
-        /^b-[a-f0-9]{32}$/.test(revision.bookId) &&
-        cwd?.replace(/\/$/, '') === '/workspace/novels/' + revision.bookId &&
+        belongsToSession(revision, cwd) &&
         Number.isSafeInteger(revision.count) &&
         revision.count > (latest?.count ?? 0)
       )
@@ -144,7 +148,7 @@ export function installProposalToolViews(ctx, React) {
   const RevisionRound = createRevisionRound(React);
   const h = React.createElement,
     ProseEditor = createProseEditor(React);
-  function GeneratedImage({ bookId, imagePath, label, wide = false }) {
+  function GeneratedImage({ bookId, imagePath, label, width, height, wide = false }) {
     const [state, setState] = React.useState({});
     const dialog = React.useRef(null);
     const caption = label || 'AI 插图';
@@ -169,7 +173,7 @@ export function installProposalToolViews(ctx, React) {
         },
         h('img', {
           key: src,
-          src,
+          src: src + '?size=chat',
           alt: caption,
           loading: 'lazy',
           decoding: 'async',
@@ -183,7 +187,7 @@ export function installProposalToolViews(ctx, React) {
       h(
         'figcaption',
         null,
-        caption + (dimensions.width ? ' · ' + dimensions.width + ' × ' + dimensions.height : ''),
+        caption + (Number.isSafeInteger(width) && Number.isSafeInteger(height) ? ' · ' + width + ' × ' + height : ''),
       ),
     );
   }
@@ -221,6 +225,7 @@ export function installProposalToolViews(ctx, React) {
     const message =
       {
         submitting: '正在提交给 ComfyUI',
+        recovering: imageJobMessages.recovering,
         queued: '插图已排队',
         waiting: '等待 ComfyUI 返回成图',
         generating: '正在生成插图',
@@ -260,6 +265,7 @@ export function installProposalToolViews(ctx, React) {
   }
   function GeneratedImageToolView({ toolName, block, cwd, callId }) {
     const { result, settled, failed, raw } = proposalToolModel(toolName, block);
+    if (result?.bookId && !belongsToSession(result, cwd)) return null;
     const action = block.args?.text?.('action');
     if (
       ['inspect', 'presets', 'references', 'characters', 'character_reference_views'].includes(action) ||
@@ -315,13 +321,14 @@ export function installProposalToolViews(ctx, React) {
   function PendingImageJob({ bookId, jobId, status, progressCallId }) {
     const [result, setResult] = React.useState(null);
     React.useEffect(() => {
-      if (!activeImageStatuses.includes(status)) return;
+      if (!activeImageStatuses.includes(status) && status !== 'unknown') return;
       const owner = new AbortController();
       let timer;
-      async function poll() {
+      async function poll(receiptOnly = false) {
         let next;
         try {
-          const response = await fetch('/api/novels/' + bookId + '/image-jobs/' + jobId, {
+          const url = '/api/novels/' + bookId + '/image-jobs/' + jobId;
+          const response = await fetch(url + (receiptOnly ? '?action=receipt' : ''), {
             method: 'POST',
             credentials: 'same-origin',
             signal: AbortSignal.any([owner.signal, AbortSignal.timeout(25_000)]),
@@ -332,12 +339,22 @@ export function installProposalToolViews(ctx, React) {
           // Keep the same receipt while the connection is unavailable.
         }
         if (owner.signal.aborted) return;
+        if (!next && receiptOnly) return;
         setResult(next ?? { status: 'retrying' });
         if (!next || activeImageStatuses.includes(next.status))
           timer = setTimeout(poll, !next || next.status === 'retrying' ? 30_000 : 12_000);
       }
-      poll();
+      function changed({ detail }) {
+        if (detail?.jobId !== jobId || detail.bookId !== bookId) return;
+        clearTimeout(timer);
+        setResult(detail);
+        if (activeImageStatuses.includes(detail.status)) timer = setTimeout(poll, 12_000);
+        else if (detail.status !== 'unknown') owner.abort();
+      }
+      globalThis.addEventListener?.('novel-image-job-updated', changed);
+      poll(status === 'unknown');
       return () => {
+        globalThis.removeEventListener?.('novel-image-job-updated', changed);
         owner.abort();
         clearTimeout(timer);
       };
@@ -359,11 +376,15 @@ export function installProposalToolViews(ctx, React) {
           : h('p', { role: 'status' }, imageJobMessages[current]),
     );
   }
+  const subscribeSessions = (listener) => ctx.sessions.list.subscribe(listener);
   function GeneratedImagesTail({ turn, chat, sessionId }) {
     const source = chat.getSnapshot().nodes.turnDataSource(turn.turn, 'tool-call');
     const calls = React.useSyncExternalStore(source.subscribe, source.getSnapshot);
-    const { images, sheets, jobs } = turnImageResults(calls);
-    const cwd = ctx.sessions?.list?.getSnapshot()?.byId?.[sessionId]?.cwd;
+    const cwd = React.useSyncExternalStore(
+      subscribeSessions,
+      () => ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd,
+    );
+    const { images, sheets, jobs } = turnImageResults(calls, cwd);
     const { latest, nativeWrite } = turnRevisionResult(calls, cwd);
     const bookId = /^\/workspace\/novels\/(b-[a-f0-9]{32})\/?$/.exec(cwd ?? '')?.[1];
     const lookup =
@@ -415,7 +436,7 @@ export function installProposalToolViews(ctx, React) {
         : null,
     );
   }
-  function ProposalToolView({ toolName, block, useDisclosure }) {
+  function ProposalToolView({ toolName, block, useDisclosure, cwd }) {
     const model = proposalToolModel(toolName, block);
     const { expanded, toggle } = useDisclosure();
     const open = expanded;
@@ -432,7 +453,7 @@ export function installProposalToolViews(ctx, React) {
         model.label,
       ),
       model.failed ? h('p', { role: 'alert' }, '操作未完成。展开执行详情查看原因；未声称已保存。') : null,
-      open && model.result?.bookId && model.result?.proposalId
+      open && belongsToSession(model.result, cwd) && model.result.proposalId
         ? h(
             'button',
             {

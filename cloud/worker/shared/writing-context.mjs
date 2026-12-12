@@ -31,11 +31,64 @@ export function writingReferences(book, documents = []) {
 export function writingTerms(parts) {
   const words = new Intl.Segmenter('zh', { granularity: 'word' });
   const terms = new Set();
+  let previous = '';
   for (const { segment, isWordLike } of words.segment(parts.filter(Boolean).join('\n').slice(0, 4800))) {
-    if (isWordLike && segment.length >= 2) terms.add(segment.toLowerCase());
+    // Personal and place names often split into single Han characters.
+    const single = isWordLike && /^\p{Script=Han}$/u.test(segment);
+    if (previous && single) terms.add(previous + segment);
+    previous = single ? segment : '';
+    if (isWordLike && segment.length >= 2 && !/^\d+$/.test(segment)) terms.add(segment.toLowerCase());
     if (terms.size === 32) break;
   }
   return [...terms];
+}
+
+export function writingRelevance(text, terms) {
+  const lower = text.toLowerCase();
+  return terms.reduce((score, term) => score + (lower.includes(term) ? Math.min(term.length, 8) : 0), 0);
+}
+
+// The parsed canon supplies trust and identity. Match only direct array
+// elements so slicing even a minified file never includes a neighbouring
+// suggestion. String tokens consume escaped quotes, braces and brackets.
+export function confirmedPassages(text, canon, query) {
+  const groups = new Set(['characters', 'locations', 'items', 'organizations', 'relations']);
+  const seen = new Set();
+  const matches = [];
+  const focus = query.toLowerCase();
+  let depth = 0,
+    group,
+    start,
+    index;
+  for (const { 0: token, index: offset } of text.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]/g)) {
+    if (token[0] === '"') {
+      if (depth === 1) group = JSON.parse(token);
+    } else if (token === '[' || token === '{') {
+      if (depth === 1) {
+        if (token !== '[' || !groups.has(group)) group = null;
+        if (group && seen.has(group)) return [];
+        if (group) seen.add(group);
+        index = 0;
+      } else if (depth === 2 && token === '{') start = offset;
+      depth++;
+    } else if (--depth === 2 && token === '}' && group) {
+      const row = canon[group]?.[index++];
+      if (
+        !row ||
+        row.trust === 'auto' ||
+        row.deleted ||
+        row.deletedAt ||
+        !(row.trust === 'confirmed' || row.trust === 'manual' || row.confirmed === true)
+      )
+        continue;
+      const names = [row.name, row.label, ...(Array.isArray(row.aliases) ? row.aliases : [])]
+        .filter((name) => typeof name === 'string' && name.trim().length >= 2 && name.length <= 80)
+        .map((name) => name.trim().toLowerCase());
+      const score = writingRelevance(focus, names);
+      if (score) matches.push({ row, names, score, start, end: offset + 1 });
+    }
+  }
+  return matches.sort((a, b) => b.score - a.score).slice(0, 8);
 }
 
 // Offsets refer to the full, unnormalized source including its original line endings.

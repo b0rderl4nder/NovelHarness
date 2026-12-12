@@ -9,6 +9,9 @@ export function visitorIdentity(secret, deployment) {
       const id = randomBytes(32).toString('hex');
       return id + '.' + mac(id);
     },
+    renew(id, secure) {
+      return this.cookie(id + '.' + mac(id), secure);
+    },
     read(header = '') {
       const matches = header
         .split(';')

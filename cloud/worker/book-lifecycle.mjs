@@ -1,7 +1,7 @@
 // Entire book trees move atomically in the SAME original SQLite VFS. No shell,
 // recursive delete, second database, copied manuscript or automatic data purge.
 import { createHash } from 'node:crypto';
-import { bootstrapBook } from './book-catalog.mjs';
+import { bootstrapBook, catalogPage } from './book-catalog.mjs';
 import { DocumentError } from './novel-documents.mjs';
 const BASE = '/workspace/novels';
 const TRASH = '/workspace/.novel-trash/books';
@@ -48,8 +48,8 @@ function inspectTree(fs, dir, id) {
         walk(path + '/' + name, relative ? relative + '/' + name : name);
       }
     } else if (stat.isFile()) {
-      if (++files > 2048 || (bytes += stat.size) > 64 * 1024 * 1024)
-        fail(413, '本书超过安全核对上限，原数据保留。');
+      files++;
+      if ((bytes += stat.size) > 64 * 1024 * 1024) fail(413, '本书超过安全核对上限，原数据保留。');
       const content = fs.readFileSync(path);
       if (content.length !== stat.size) fail(409, '核对期间本书有更新，请重新核对。');
       hash.update(JSON.stringify(['file', relative, content.length]));
@@ -68,26 +68,31 @@ function inspectTree(fs, dir, id) {
     fail(409, '小说收据不匹配，未移动。');
   return { book, revision: hash.digest('hex'), files, bytes, counts };
 }
-export function listTrashedBooks(fs, db) {
+export function listTrashedBooks(fs, db, after) {
   return db.transactionSync(() => {
     safe(fs, TRASH);
     if (!exists(fs, TRASH)) return { books: [] };
-    const books = [];
-    for (const id of fs.readdirSync(TRASH).sort()) {
-      if (!/^b-[a-f0-9]{32}$/.test(id)) continue;
-      // Listing does not hash/scan every archived tree. Full verification only
-      // occurs for the selected preview/restore, never on a polling timer.
-      const dir = TRASH + '/' + id;
-      safe(fs, dir + '/book.json');
-      const book = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(dir + '/book.json')),
-      );
-      if (book.id !== id || book.root !== BASE + '/' + id || book.format !== 'novel-harness-book-v1')
+    return catalogPage(fs, TRASH, after, (id) => {
+      const path = TRASH + '/' + id + '/book.json';
+      safe(fs, path);
+      if (!exists(fs, path) || !fs.lstatSync(path).isFile() || fs.lstatSync(path).size > 512 * 1024)
+        fail(409, '回收站收据无效。');
+      const bytes = fs.readFileSync(path);
+      let book;
+      try {
+        book = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      } catch {
+        fail(409, '回收站收据损坏。');
+      }
+      if (
+        book?.id !== id ||
+        book.root !== BASE + '/' + id ||
+        book.format !== 'novel-harness-book-v1' ||
+        !Array.isArray(book.files)
+      )
         fail(409, '回收站收据异常，未当成空书库。');
-      books.push(book);
-      if (books.length > 100) fail(413, '回收站超过100本显示上限，数据未删除。');
-    }
-    return { books };
+      return book;
+    });
   });
 }
 export function manageBook(fs, db, id, input, { isGenerating = () => false } = {}) {

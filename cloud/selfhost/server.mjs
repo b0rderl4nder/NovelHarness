@@ -271,6 +271,9 @@ export async function startSelfHostedServer({
           const token = identity.issue();
           id = token.split('.')[0];
           res.setHeader('set-cookie', identity.cookie(token, new URL(origin).protocol === 'https:'));
+        } else if (!shared && req.method === 'GET' && /^\/(?:api\/novels)?(?:\?|$)/.test(req.url)) {
+          res.setHeader('set-cookie', identity.renew(id, new URL(origin).protocol === 'https:'));
+          res.setHeader('cache-control', 'no-store');
         }
         const entry = await getVisitor(id);
         let finished = false,

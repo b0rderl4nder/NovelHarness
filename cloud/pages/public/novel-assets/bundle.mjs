@@ -51,7 +51,8 @@ export function splitText(text, maxBytes = FILE_LIMIT) {
     length = 0,
     index = 0;
   for (const char of text) {
-    const size = encoder.encode(char).length;
+    const n = char.codePointAt(0);
+    const size = n < 128 ? 1 : n < 2048 ? 2 : n < 65536 ? 3 : 4;
     if (length + size > maxBytes) {
       parts.push(text.slice(start, index));
       start = index;
@@ -199,7 +200,12 @@ export async function makeBookBundle(input, { seed = '', title = '' } = {}) {
     archive,
     files: files.map(({ content: _content, ...metadata }) => metadata),
   };
-  if (encoder.encode(json(manifest)).length > FILE_LIMIT || files.length > 2048)
+  // Count the root, physical directories and receipt just as book management does.
+  const directories = new Set(files.map(({ path }) => path.slice(0, path.lastIndexOf('/') + 1)));
+  const receiptBytes = encoder.encode(json(manifest)).length;
+  if (files.reduce((n, file) => n + file.bytes, receiptBytes) > 64 * 1024 * 1024)
+    throw new Error('导入后的作品超过 64 MiB，请拆分项目后重试。');
+  if (receiptBytes > FILE_LIMIT || files.length + directories.size + 1 > 8192)
     throw new Error('项目文件过多，请拆分后导入；未上传任何数据。');
   return { manifest, files };
 }

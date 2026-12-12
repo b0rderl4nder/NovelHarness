@@ -65,6 +65,17 @@ export async function verifyIllustrationUi({ page, context, origin, book, editor
   assert.equal(preview.headers()['cache-control'], 'private, no-store');
   assert.equal((await preview.body()).toString('ascii', 8, 12), 'WEBP');
   await preview.dispose();
+  const thumb = await page.evaluate(
+    async (url) => {
+      const response = await fetch(url);
+      const image = await createImageBitmap(await response.blob());
+      const size = [image.width, image.height];
+      image.close();
+      return size;
+    },
+    origin + '/api/novels/' + book.id + '/image-preview/' + digest + '?size=thumb',
+  );
+  assert.deepEqual(thumb, [320, 180]);
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await waitResponsiveLayout(page);
@@ -103,6 +114,10 @@ export async function verifyIllustrationUi({ page, context, origin, book, editor
       async () => (await (await context.request.get(api + '/document?path=chapters/00001.md')).json()).text,
     )
     .toContain('![雨港新图注]');
+  const illustrated = await context.request.get(api + '/edition?images=1');
+  assert.equal(illustrated.status(), 200);
+  assert.equal(Object.keys((await illustrated.json()).images).length, 1);
+  await illustrated.dispose();
   await page.reload();
   await waitEditor(editor, replaced);
   await expect(page.locator('.novel-illustration img')).toHaveJSProperty('naturalWidth', 640);

@@ -120,24 +120,39 @@ export function createCharacterVisuals(db) {
         throw invalid(400, '定妆选择无效。');
       return db.transactionSync(() => {
         const row = find(book, input.id, visualType);
-        if (!row || !JSON.parse(row.candidates).includes(input.imagePath))
-          throw invalid(404, '本书角色的候选图不存在。');
+        if (!row) throw invalid(404, '本书角色的候选图不存在。');
+        const candidates = JSON.parse(row.candidates);
+        if (!candidates.includes(input.imagePath)) {
+          // Older choices can fall out of the short list sent to the assistant.
+          // Trust only a completed batch for this exact book, character and style.
+          const historical = db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='novel_comfy_jobs'") &&
+            db.one(`SELECT 1 FROM novel_comfy_jobs AS batch, json_each(batch.images) AS image
+              WHERE batch.book=? AND batch.images IS NOT NULL
+              AND json_extract(batch.recipe,'$.characterSheet.id')=?
+              AND COALESCE(json_extract(batch.recipe,'$.characterSheet.visualType'),'legacy')=?
+              AND json_extract(image.value,'$.imagePath')=? LIMIT 1`, book, input.id, visualType, input.imagePath);
+          if (!historical) throw invalid(404, '本书角色的候选图不存在。');
+          candidates.unshift(input.imagePath);
+        }
         if (row.chosen === input.imagePath) return shape(book, row);
         if (row.revision !== input.revision) throw invalid(409, '另一台设备已更新定妆，请重新打开候选图。');
-        if (!row.chosen && JSON.parse(row.candidates).length < 2)
+        if (!row.chosen && candidates.length < 2)
           throw invalid(409, '至少有两张不同的候选后才能定妆。');
         checkImage(input.imagePath);
+        const recent = JSON.stringify(candidates.slice(0, maxSheets));
         if (visualType === 'legacy')
           db.run(
-            'UPDATE novel_character_visuals SET chosen=?,revision=revision+1 WHERE book=? AND id=?',
+            'UPDATE novel_character_visuals SET chosen=?,candidates=?,revision=revision+1 WHERE book=? AND id=?',
             input.imagePath,
+            recent,
             book,
             input.id,
           );
         else
           db.run(
-            'UPDATE novel_character_visual_variants SET chosen=?,revision=revision+1 WHERE book=? AND id=? AND visual_type=?',
+            'UPDATE novel_character_visual_variants SET chosen=?,candidates=?,revision=revision+1 WHERE book=? AND id=? AND visual_type=?',
             input.imagePath,
+            recent,
             book,
             input.id,
             visualType,

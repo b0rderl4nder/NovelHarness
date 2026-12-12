@@ -132,7 +132,9 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
       if (catalog) {
         const { fs, db } = await nativeWorkspace(this);
         return Response.json(
-          url.searchParams.get('trash') === '1' ? listTrashedBooks(fs, db) : listBooks(fs, db),
+          (url.searchParams.get('trash') === '1' ? listTrashedBooks : listBooks)(
+            fs, db, url.searchParams.get('after') ?? '',
+          ),
           { headers: { 'cache-control': 'no-store' } },
         );
       }
@@ -204,7 +206,7 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
       // This registry is the original in-memory owner after initialization.
       // Titles may change without touching book.json/VFS; include them in the
       // snapshot identity rather than serving a stale cached book heading.
-      const bookTitle = ['identity', 'list', 'propose', 'writingRun', 'changes'].includes(kind)
+      const bookTitle = ['identity', 'edition', 'list', 'propose', 'writingRun', 'changes'].includes(kind)
         ? await nativeBookTitle(this, '/workspace/novels/' + match[1])
         : undefined;
       // One primary-key lookup even for old clients which still request the
@@ -297,6 +299,7 @@ export class DshEdgeInstance extends NativeDshEdgeInstance {
         id: url.searchParams.get('id') ?? input.id,
         hash: url.searchParams.get('hash') ?? input.hash,
         after: url.searchParams.get('after') ?? input.after,
+        ...(kind === 'edition' ? { includeImages: url.searchParams.get('images') === '1' } : {}),
         ...(kind === 'illustrations' && request.method === 'GET'
           ? {
               action: url.searchParams.get('action') ?? 'list',

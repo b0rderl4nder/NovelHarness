@@ -27,7 +27,7 @@ export function characterSheets(result, cwd) {
           : character.candidates.slice(0, 3);
       const candidates = [...new Set(offered.filter(illustrationPath))];
       return candidates.length || illustrationPath(character.chosen)
-        ? [{ bookId: result.bookId, character, candidates }]
+        ? [{ bookId: result.bookId, character, candidates, images: result.images }]
         : [];
     });
 }
@@ -67,7 +67,7 @@ export function createCharacterSheetReview(React, GeneratedImage) {
     return pending.get(book);
   }
 
-  return function CharacterSheetReview({ bookId, character, candidates }) {
+  return function CharacterSheetReview({ bookId, character, candidates, images }) {
     const [visual, setVisual] = React.useState(null);
     const [picked, setPicked] = React.useState(null);
     const [error, setError] = React.useState('');
@@ -105,9 +105,11 @@ export function createCharacterSheetReview(React, GeneratedImage) {
     }, [bookId, identity, character.revision, retry]);
 
     const current = visual ?? character;
-    const offered = candidates.filter((path) => current.candidates.includes(path));
+    const offered = candidates.filter(illustrationPath);
     const visible = [...new Set([...offered, ...(current.chosen ? [current.chosen] : [])])];
     const selected = visible.includes(picked) ? picked : (current.chosen ?? visible[0]);
+    const original = Array.isArray(images) && images.find((image) => image?.imagePath === selected);
+    const insufficient = !current.chosen && new Set([...current.candidates, selected].filter(illustrationPath)).size < 2;
     const label = (path) => {
       const index = offered.indexOf(path);
       return index === -1 ? '当前定妆' : '候选 ' + String.fromCharCode(65 + index);
@@ -148,6 +150,8 @@ export function createCharacterSheetReview(React, GeneratedImage) {
             bookId,
             imagePath: selected,
             label: label(selected),
+            width: original?.width,
+            height: original?.height,
             wide: true,
           })
         : null,
@@ -179,7 +183,7 @@ export function createCharacterSheetReview(React, GeneratedImage) {
             className: 'novel-character-sheet-confirm',
             type: 'button',
             disabled:
-              busy || !visual || !selected || current.chosen === selected || current.candidates.length < 2,
+              busy || !visual || !selected || current.chosen === selected || insufficient,
             onClick: () => void confirm(),
           },
           busy
@@ -208,7 +212,7 @@ export function createCharacterSheetReview(React, GeneratedImage) {
           { className: 'novel-character-sheet-note' },
           current.chosen
             ? '后续同类型出图会沿用这张定妆'
-            : current.candidates.length < 2
+            : insufficient
               ? '还需要至少一张不同的候选'
               : '选定后用于后续情节图',
         ),

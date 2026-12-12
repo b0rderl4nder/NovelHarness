@@ -56,20 +56,77 @@ function receipt(fs, root, id) {
   return book;
 }
 
-export function listBooks(fs, db) {
+// With a cursor the UI can report bad receipts alongside the intact books.
+// Strict, non-paginated internal callers still fail on any corrupt receipt.
+export function catalogPage(fs, base, after, load) {
+  const paged = after !== undefined;
+  if (after && !/^b-[a-f0-9]{32}$/.test(after)) fail(400, '书库分页位置无效。');
+  const books = [],
+    unavailable = [];
+  let last = '',
+    size = 0;
+  for (const id of fs.readdirSync(base).sort()) {
+    if (!/^b-[a-f0-9]{32}$/.test(id) || id <= (after || '')) continue;
+    if (paged && (books.length + unavailable.length >= 100 || size >= 2 * 1024 * 1024))
+      return { books, unavailable, nextCursor: last };
+    last = id;
+    try {
+      const book = load(id);
+      if (!book) continue;
+      if (paged && typeof book.title !== 'string') fail(409, '书名或统计收据不完整。');
+      if (paged) size += new TextEncoder().encode(JSON.stringify(book)).length;
+      books.push(book);
+    } catch (error) {
+      if (!paged || error.status !== 409) throw error;
+      unavailable.push(id);
+    }
+  }
+  return { books, ...(unavailable.length ? { unavailable } : {}) };
+}
+
+export function listBooks(fs, db, after) {
   return db.transactionSync(() => {
     if (!safe(fs, BASE, true)) return { books: [] };
-    const books = [];
-    for (const id of fs.readdirSync(BASE).sort()) {
-      if (!/^b-[a-f0-9]{32}$/.test(id)) continue;
+    return catalogPage(fs, BASE, after, (id) => {
       const root = BASE + '/' + id;
       safe(fs, root);
-      if (!fs.lstatSync(root).isDirectory()) continue;
-      const book = receipt(fs, root, id);
-      if (book) books.push(book); // An unfinished legacy import has no receipt.
-      if (books.length > 100) fail(413, '书库超过本版 100 本列表上限，数据未删除。');
+      return fs.lstatSync(root).isDirectory() ? receipt(fs, root, id) : null;
+    });
+  });
+}
+
+// Only accepts output rebuilt by makeBookBundle on the server. The client
+// supplies the sanitized original project, never file paths or a receipt.
+export function importGeneratedBook(fs, db, id, { manifest, files }) {
+  const root = BASE + '/' + id;
+  if (!/^b-[a-f0-9]{32}$/.test(id) || manifest.id !== id || manifest.root !== root)
+    fail(409, '旧项目与预检标识不匹配，未写入。');
+  return db.transactionSync(() => {
+    const existing = receipt(fs, root, id);
+    if (existing) {
+      if (existing.fingerprint !== manifest.fingerprint) fail(409, '标识冲突，未覆盖已有小说。');
+      return { book: existing, alreadyImported: true };
     }
-    return { books };
+    for (const file of files) {
+      const target = root + '/' + file.path;
+      if (safe(fs, target, true)) {
+        const stat = fs.lstatSync(target);
+        if (!stat.isFile() || stat.size > 512 * 1024 + 3) fail(409, '发现已有改动，未覆盖。');
+        const saved = fs.readFileSync(target);
+        if (sha(saved) === file.sha256) continue;
+        // A failed legacy upload may have added exactly one BOM before a
+        // leading BOM. Repair only an otherwise byte-identical unfinished file.
+        if (!file.content.startsWith('\uFEFF') || sha(saved) !== sha('\uFEFF' + file.content))
+          fail(409, '发现已有改动，未覆盖。');
+      }
+      fs.mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+      fs.writeFileSync(target, file.content);
+      if (sha(fs.readFileSync(target)) !== file.sha256) fail(409, '导入校验失败，已撤销。');
+    }
+    const marker = JSON.stringify(manifest, null, 2);
+    fs.writeFileSync(root + '/book.json', marker);
+    if (sha(fs.readFileSync(root + '/book.json')) !== sha(marker)) fail(409, '导入收据校验失败。');
+    return { book: manifest, alreadyImported: false };
   });
 }
 

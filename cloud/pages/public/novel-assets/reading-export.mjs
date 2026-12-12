@@ -1,4 +1,5 @@
 import { makeWorkspaceClient } from './workspace.mjs';
+import { assertBookSaved } from './draft-cache.mjs';
 import { collectReadingEdition, renderReadingEdition } from './reading-edition.mjs';
 export function createReadingExport(React) {
   const h = React.createElement;
@@ -23,13 +24,17 @@ export function createReadingExport(React) {
       setRunning(true);
       setMessage('正在读取正式正文…');
       try {
+        await assertBookSaved(api.bookId);
+        abort.signal.throwIfAborted();
         const edition = await collectReadingEdition(api, client.readFile, {
+          snapshot: client.readEditionSnapshot,
           includeImages: format !== 'txt',
           signal: abort.signal,
           onProgress: (p) =>
             setMessage((p.phase === 'read' ? '读取' : '校验') + ' ' + p.done + '/' + p.total),
         });
         const output = renderReadingEdition(edition, format);
+        await assertBookSaved(api.bookId);
         abort.signal.throwIfAborted();
         if (localDraft.current) throw new Error('导出期间产生了未保存修改，未下载旧稿；请保存后重试。');
         const url = URL.createObjectURL(new Blob([output.text], { type: output.type })),
@@ -55,7 +60,7 @@ export function createReadingExport(React) {
     return h(
       'details',
       { className: 'novel-reading-export' },
-      h('summary', null, '导出成稿'),
+      h('summary', { 'aria-label': '导出成稿' }, '导出', h('span', null, '成稿')),
       h(
         'div',
         { className: 'novel-reading-export-options' },

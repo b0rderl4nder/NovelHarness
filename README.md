@@ -260,6 +260,8 @@ npm run autostart:install
 npm run autostart:remove
 ```
 
+已按旧版私人迁移流程激活的 Windows 主机，可单独运行 `powershell.exe -NoProfile -File scripts/install-autostart.ps1 -PrivateHost`。安装前请先让正式站正常运行。脚本会把原登录项留存在 `data/local-host/previous-login.cmd.bak`。登录时核对原库、发布版本和服务进程，再按原配置启动专用连接器。分别查看本机、连接器和公网状态可运行 `powershell.exe -NoProfile -File scripts/start-private-login.ps1 -CheckOnly`。该模式要求现有的私人迁移记录和隧道配置，新部署请使用上面的通用命令。
+
 首次 PIN 初始化先通过交互式 `npm start` 完成。后台启动不自动构建，也不会停止占用端口的其他服务。
 
 一个构建可供多个实例使用，但实例必须使用不同的数据目录与端口。所有使用某份构建的实例停稳后，才能原地重建它。驻留空间都忙时，新访客会收到稍后重试的提示；运行中的 AI 不因空间切换而被强行停止。

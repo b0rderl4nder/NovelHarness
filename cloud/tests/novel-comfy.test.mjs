@@ -6,12 +6,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bindWorkflow, main } from '../scripts/novel-comfy.mjs';
 import { illustrationEntries, imageAsset } from '../worker/shared/illustrations.mjs';
 import { installComfyTools } from '../official/novel/comfy-tools.mjs';
+import { ensureComfyJobs, restoredGallery } from '../official/novel/comfy-jobs.mjs';
+import { thumbnail } from '../official/novel/comfy-thumbnails.mjs';
+import { webpSize } from '../shared/comfy-render.mjs';
 import { installNovelTools } from '../worker/novel-tools.mjs';
 import { compileVisualPrompt, loadComfyPresets, referenceCanvas } from '../official/novel/comfy-presets.mjs';
 import { createComfySettings } from '../official/novel/comfy-settings.mjs';
@@ -111,6 +115,52 @@ test('author-locked character sheets are book-scoped and checked on changes', (t
   assert.throws(() => store.saveReferenceViews(novelId, anime, reference, views, dimensions), {
     status: 409,
   });
+  // Simulate an old host with pre-recipe receipts.
+  db.run(`CREATE TABLE novel_comfy_jobs (
+    id TEXT PRIMARY KEY, book TEXT NOT NULL, call_id TEXT NOT NULL,
+    revision TEXT NOT NULL, caption TEXT NOT NULL, prompt_id TEXT, images TEXT, UNIQUE(book,call_id)
+  )`);
+  ensureComfyJobs(db);
+  ensureComfyJobs(db);
+  const recent = Array.from({ length: 12 }, (_, i) => 'illustrations/' + sha(String(i)) + '.json');
+  const latestAnime = store.record(novelId, anime, recent);
+  assert(!latestAnime.candidates.includes(reference));
+  const historical = { ...pick(latestAnime), visualType: 'anime' };
+  const add = (id, book, characterSheet) => db.run(
+    'INSERT INTO novel_comfy_jobs (id,book,call_id,revision,caption,recipe,images) VALUES (?,?,?,?,?,?,?)',
+    id, book, id, 'revision', 'fixture', JSON.stringify({ characterSheet }), JSON.stringify([{ imagePath: reference }]),
+  );
+  add('other-book', 'other', anime);
+  add('other-style', novelId, realistic);
+  add('other-person', novelId, visualCharacter('陈静', 'anime'));
+  assert.throws(() => store.choose(novelId, historical, () => {}), { status: 404 });
+  add('older', novelId, anime);
+  assert.throws(() => store.choose(novelId, { ...historical, revision: 0 }, () => {}), { status: 409 });
+  const restored = store.choose(novelId, historical, (path) => assert.equal(path, reference));
+  assert.equal(restored.chosen, reference);
+  assert.deepEqual(restored.referenceViews, views);
+  assert.equal(restored.candidates.length, 12);
+  assert(restored.candidates.includes(reference));
+  assert.equal(store.get(novelId, realistic).chosen, alternate);
+});
+
+test('gallery and chat use bounded WebP sizes, preserving aspect ratio and the original asset', async () => {
+  const sharp = createRequire(new URL('../official/package.json', import.meta.url))('sharp');
+  const raw = { width: 960, height: 540, channels: 3 };
+  const pixels = Buffer.alloc(raw.width * raw.height * raw.channels);
+  for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 13 + (i >> 12)) & 255;
+  const original = await sharp(pixels, { raw }).webp({ quality: 78 }).toBuffer();
+  const [tile, duplicate, chat] = await Promise.all([
+    thumbnail(original, 'thumb'), thumbnail(original, 'thumb'), thumbnail(original, 'chat'),
+  ]);
+  assert.equal(tile, duplicate);
+  assert.equal(await thumbnail(original, 'thumb'), tile);
+  assert.deepEqual(webpSize(tile), [320, 180]);
+  assert.deepEqual(webpSize(chat), [640, 360]);
+  assert.deepEqual(webpSize(original), [960, 540]);
+  assert(tile.length < original.length);
+  assert(chat.length < original.length);
+  assert.equal(await thumbnail(bytes, 'thumb'), bytes);
 });
 
 test('turnaround sheets use three seeds and scene references require sufficient independent slots', () => {
@@ -303,6 +353,9 @@ test('book-scoped agent can submit, resume after reload, and publish a candidate
   };
   let ready = false;
   let running = false;
+  let lostReceipt = false;
+  let echoReceipt;
+  let marker;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const send = (value) => res.end(JSON.stringify(value));
@@ -310,6 +363,8 @@ test('book-scoped agent can submit, resume after reload, and publish a candidate
       prompts++;
       const data = JSON.parse(await new Response(ReadableStream.from(req)).text());
       rendered.push(data.prompt);
+      marker = data.extra_data?.novel_job_id;
+      if (lostReceipt) return send({});
       return send({ prompt_id: 'comfy-receipt' });
     }
     if (url.pathname === '/upload/image') {
@@ -331,10 +386,15 @@ test('book-scoped agent can submit, resume after reload, and publish a candidate
           : {},
       );
     }
+    const tuple = [1, 'comfy-receipt', {}, { novel_job_id: marker }];
+    if (url.pathname === '/history') {
+      assert.equal(url.searchParams.get('max_items'), '32');
+      return send(echoReceipt === 'history' ? { 'comfy-receipt': { prompt: tuple } } : {});
+    }
     if (url.pathname === '/queue')
       return send({
-        queue_running: running ? [[1, 'comfy-receipt']] : [],
-        queue_pending: running ? [] : [[1, 'comfy-receipt']],
+        queue_running: running ? [tuple] : [],
+        queue_pending: running ? [] : [echoReceipt === 'queue' ? tuple : [1, 'comfy-receipt', {}, { novel_job_id: 'other' }]],
       });
     if (url.pathname === '/view') {
       const version = ['one.webp', 'two.webp', 'three.webp'].indexOf(url.searchParams.get('filename'));
@@ -458,7 +518,8 @@ test('book-scoped agent can submit, resume after reload, and publish a candidate
           .get('novel_generate_image')
           .execute(args, { agent, signal: new AbortController().signal, callId }),
       );
-    execute.job = (id) => instance.comfy.job(book, id);
+    execute.job = (id, receiptOnly) => instance.comfy.job(book, id, receiptOnly);
+    execute.abandon = (id) => instance.comfy.abandon(book, id);
     execute.gallery = (type) => instance.comfy.gallery(book, Number.MAX_SAFE_INTEGER, type === 'characters');
     execute.unbatched = (images) => instance.comfy.unbatched(book, images);
     return execute;
@@ -821,6 +882,88 @@ test('book-scoped agent can submit, resume after reload, and publish a candidate
   assert.equal(characters[0].images.length, 3);
   assert.deepEqual(otherBook.gallery('generated').batches, []);
   assert.deepEqual(native.unbatched([...batches[0].images, { imagePath: reference }]), [{ imagePath: reference }]);
+  const character = {
+    action: 'character_sheet', visual_type: 'anime', character: '夏澄', caption: '灯塔', prompt: '浅色风衣',
+  };
+  lostReceipt = true;
+  ready = false;
+  const unknown = await call(character, 'lost');
+  assert.equal(unknown.status, 'unknown');
+  assert.equal(unknown.jobId, marker);
+  assert.match(unknown.next, /不要重复提交/);
+  const beforeRetry = prompts;
+  const unknownAgain = await reopened({ ...character, new_variants: true }, 'retry-before-release');
+  assert.equal(unknownAgain.status, 'unknown');
+  assert.equal(unknownAgain.jobId, unknown.jobId);
+  assert.match(unknownAgain.next, /放弃此单/);
+  assert.equal(prompts, beforeRetry);
+  assert.equal(reopened.gallery('characters').unconfirmed[0].id, unknown.jobId);
+  const offline = restoredGallery(db, novelId);
+  assert.equal(offline.job, undefined);
+  assert.equal(offline.gallery(novelId, Number.MAX_SAFE_INTEGER).unconfirmed.length, 0);
+  assert.equal(offline.gallery(novelId, Number.MAX_SAFE_INTEGER, true).batches[0].character.chosen, realChoice);
+  assert.equal(restoredGallery(db, 'empty-book'), null);
+  assert.equal(otherBook.gallery('characters').unconfirmed.length, 0);
+  assert.equal(await otherBook.abandon(unknown.jobId), null);
+  assert.equal((await reopened.abandon(unknown.jobId)).status, 'abandoned');
+  assert.equal((await reopened.job(unknown.jobId, true)).status, 'abandoned');
+  assert.equal((await reopened(character, 'lost')).status, 'abandoned');
+  assert.equal(reopened.gallery('characters').unconfirmed.length, 0);
+  assert.equal(prompts, beforeRetry);
+  // Late remote confirmation wins over an attempt to abandon the new job.
+  const late = await call(character, 'new-after-release');
+  assert.equal(late.status, 'unknown');
+  assert.equal(prompts, beforeRetry + 1);
+  echoReceipt = 'queue';
+  assert.equal((await reopened.job(late.jobId, true)).status, 'unknown');
+  assert.equal((await reopened.abandon(late.jobId)).status, 'queued');
+  assert.equal((await reopened(character, 'late-retry')).jobId, late.jobId);
+  assert.equal(prompts, beforeRetry + 1);
+  ready = true;
+  assert.equal((await reopened.job(late.jobId)).status, 'character-options');
+  echoReceipt = 'history';
+  const fromHistory = await call({ ...character, character: '云禾' }, 'history-only');
+  assert.equal(fromHistory.status, 'character-options');
+  assert.equal(prompts, beforeRetry + 2);
+  assert.equal((await reopened.abandon(fromHistory.jobId)).status, 'character-options');
+  assert.equal((await reopened.job(unknown.jobId)).status, 'abandoned');
+  echoReceipt = undefined;
+  const deferredSheet = { ...character, character: '秋云' };
+  const recovering = await native(deferredSheet, 'delayed-receipt');
+  assert.equal(recovering.status, 'recovering');
+  assert.equal(recovering.backgroundJobId, 'comfy-test');
+  assert.equal((await native(deferredSheet, 'delayed-duplicate')).status, 'recovering');
+  echoReceipt = 'history';
+  const delivered = await handle.done;
+  assert.equal(delivered.status, 'completed');
+  assert.equal(JSON.parse(delivered.result).status, 'character-options');
+  assert.equal(prompts, beforeRetry + 3);
+  echoReceipt = undefined;
+  const never = await native({ ...character, character: '左青' }, 'never');
+  assert.equal(never.status, 'recovering');
+  const unresolved = await handle.done;
+  assert.equal(unresolved.status, 'failed');
+  assert.match(unresolved.detail, /不要重复提交/);
+  assert.equal((await native.job(never.jobId, true)).status, 'unknown');
+  assert.equal(prompts, beforeRetry + 4);
+  const released = await native({ ...character, character: '周远' }, 'released');
+  assert.equal((await native.abandon(released.jobId)).status, 'abandoned');
+  assert.equal((await handle.done).status, 'killed');
+  assert.equal(prompts, beforeRetry + 5);
+  const unknownScene = await call(overdue, 'scene-lost');
+  assert.equal(unknownScene.status, 'unknown');
+  assert.equal((await reopened(overdue, 'same-scene-new-call')).jobId, unknownScene.jobId);
+  assert.equal(prompts, beforeRetry + 6);
+  await reopened.abandon(unknownScene.jobId);
+  assert.notEqual((await reopened(overdue, 'scene-retry')).jobId, unknownScene.jobId);
+  assert.equal(prompts, beforeRetry + 7);
+  const novelSheet = { ...character, character: '周淮' };
+  const miss = await call(novelSheet, 'sheet-retry-history');
+  echoReceipt = 'history';
+  const recovered = await reopened({ ...novelSheet, new_variants: true }, 'sheet-retry-history-2');
+  assert.equal(recovered.jobId, miss.jobId);
+  assert.equal(recovered.status, 'character-options');
+  assert.equal(prompts, beforeRetry + 8);
 });
 
 test('MOSS regions compile into centered pixel boxes while keeping style, shot and light separate', () => {

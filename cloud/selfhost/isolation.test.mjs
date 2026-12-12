@@ -148,6 +148,27 @@ try {
   assert.deepEqual(restored, illustration);
   assert.equal((await call(1, '/api/novels')).books[0].id, imported.book.id);
   assert.equal((await call(0, '/api/novels')).books[0].id, bundle.manifest.id);
+  const renewed = await fetch(app.origin + '/api/novels', {
+    headers: { origin: app.origin, cookie: [...jars[0]].map(([k, v]) => k + '=' + v).join('; ') },
+  });
+  const renewedCookie = renewed.headers.getSetCookie()[0];
+  assert(renewedCookie && renewedCookie.includes([...jars[0].values()][0]));
+  assert.match(renewedCookie, /Max-Age=31536000/);
+  await renewed.arrayBuffer();
+  const project = {
+    project: { title: '旧项目' },
+    chapters: [{ chapter: 1, content: '\uFEFF# 第一章 雾\n\n雨。' }],
+  };
+  const batch = await makeBookBundle(project);
+  const endpoint = '/api/novels/' + batch.manifest.id;
+  assert.equal((await call(0, endpoint + '/import', project)).alreadyImported, false);
+  assert.equal((await call(0, endpoint + '/import', project)).alreadyImported, true);
+  const chapter = await call(0, endpoint + '/document?path=chapters%2F00001.md');
+  assert.equal(chapter.text, project.chapters[0].content);
+  const edition = await call(0, endpoint + '/edition');
+  assert.equal(edition.chapters[0].body.trim(), '雨。');
+  assert.equal(edition.consistency, 'transaction');
+  assert.equal((await call(1, '/api/novels')).books.length, 1);
   report.portableBackupRespectsVisitorSpace = true;
   report.idleEvictionAndHostBoundary = true;
   report.isolatedCredentialsAndSessions = true;

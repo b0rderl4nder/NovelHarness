@@ -7,7 +7,7 @@ const json = (body, status = 200) =>
 export async function novelGateway(request, env, ctx, native) {
   const url = new URL(request.url);
   const route =
-    /^\/api\/novels\/(b-[a-f0-9]{32})\/(bootstrap|lifecycle|identity|documents|document|content|changes|proposals|review|accept|reject|history|revision-round|reading-position|outline-chapter|chapter-title|chapter-order|writing-run|adopt-draft|illustrations)$/.exec(
+    /^\/api\/novels\/(b-[a-f0-9]{32})\/(bootstrap|lifecycle|identity|edition|documents|document|content|changes|proposals|review|accept|reject|history|revision-round|reading-position|outline-chapter|chapter-title|chapter-order|writing-run|adopt-draft|illustrations)$/.exec(
       url.pathname,
     );
   const templates = url.pathname === '/api/novel-prompt-templates';
@@ -45,6 +45,7 @@ export async function novelGateway(request, env, ctx, native) {
     lifecycle: ['POST'],
     identity: ['GET'],
     documents: ['GET'],
+    edition: ['GET'],
     changes: ['GET'],
     document: ['GET', 'PUT'],
     content: ['GET', 'POST'],

@@ -1,5 +1,6 @@
 import {
   EditorState,
+  Decoration,
   EditorView,
   Transaction,
   keymap,
@@ -10,12 +11,21 @@ import {
 } from './editor-vendor.mjs';
 import { editorText, editorValue, editorRange, editorChange } from './editor-text.mjs';
 import { illustrationExtension, prepareIllustration } from './illustration-editor.mjs';
+import { icon } from './ui-icons.mjs';
 import { createIllustrationGallery } from './illustration-gallery.mjs';
 import {
   insertIllustration,
   illustrationMarker,
   illustrationEntries,
 } from '../../../worker/shared/illustrations.mjs';
+// Mark the existing title without replacing editable text or changing offsets.
+const titleLine = Decoration.line({ class: 'novel-prose-title' });
+const titlePrefix = Decoration.mark({ class: 'novel-prose-marker' });
+const chapterTitle = EditorView.decorations.compute(['doc'], (state) =>
+  /^#\s/.test(state.sliceDoc(0, 2))
+    ? Decoration.set([titleLine.range(0), titlePrefix.range(0, 1)], true)
+    : Decoration.none,
+);
 // EditorView is an ephemeral rendering/undo view of the EXISTING manuscript
 // draft. No second persisted body, API, autosave loop or task lifecycle.
 export function createProseEditor(React) {
@@ -160,6 +170,7 @@ export function createProseEditor(React) {
           doc: source,
           selection: { anchor: caret },
           extensions: [
+            chapterTitle,
             ...(illustrationApi
               ? [
                   (() => {
@@ -303,8 +314,17 @@ export function createProseEditor(React) {
                 { className: 'novel-illustration-toolbar' },
                 h(
                   'button',
-                  { type: 'button', 'aria-haspopup': 'dialog', onClick: () => setToolsOpen(true) },
-                  '▧ 插图',
+                  {
+                    type: 'button',
+                    'aria-label': '▧ 插图',
+                    'aria-haspopup': 'dialog',
+                    onClick: () => {
+                      setMessage('');
+                      setToolsOpen(true);
+                    },
+                  },
+                  icon(React, 'image'),
+                  '插图',
                 ),
                 illustrationEntries(value).length
                   ? h(
@@ -331,6 +351,7 @@ export function createProseEditor(React) {
                   caption,
                   setCaption,
                   uploading,
+                  uploadStatus: message,
                   upload: () => {
                     replacement.current = null;
                     fileInput.current?.click();
@@ -339,7 +360,7 @@ export function createProseEditor(React) {
                   close: () => setToolsOpen(false),
                 })
               : null,
-            message ? h('small', { role: 'status' }, message) : null,
+            message && !toolsOpen ? h('small', { role: 'status' }, message) : null,
           )
         : null,
       h('div', { className: 'novel-prose-editor', ref: host }),

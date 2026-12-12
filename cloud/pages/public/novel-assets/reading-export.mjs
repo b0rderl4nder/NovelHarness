@@ -1,3 +1,5 @@
+import { icon } from './ui-icons.mjs';
+import { useDisclosure } from './workspace-navigation.mjs';
 import { makeWorkspaceClient } from './workspace.mjs';
 import { assertBookSaved } from './draft-cache.mjs';
 import { collectReadingEdition, renderReadingEdition } from './reading-edition.mjs';
@@ -7,6 +9,10 @@ export function createReadingExport(React) {
     const [format, setFormat] = React.useState('txt'),
       [running, setRunning] = React.useState(false),
       [message, setMessage] = React.useState('');
+    const [expanded, setExpanded] = React.useState(false);
+    const menu = useDisclosure(React, expanded, () => {
+      if (menu.trigger.current) menu.trigger.current.parentElement.open = false;
+    });
     const controller = React.useRef(null);
     const localDraft = React.useRef(hasLocalDraft);
     localDraft.current = hasLocalDraft;
@@ -59,56 +65,73 @@ export function createReadingExport(React) {
     }
     return h(
       'details',
-      { className: 'novel-reading-export' },
-      h('summary', { 'aria-label': '导出成稿' }, '导出', h('span', null, '成稿')),
+      { className: 'novel-reading-export', onToggle: (e) => setExpanded(e.currentTarget.open) },
       h(
-        'div',
-        { className: 'novel-reading-export-options' },
+        'summary',
+        { ref: menu.trigger, 'aria-label': '导出成稿', title: '导出成稿' },
+        icon(React, 'download'),
+        h('span', null, '导出成稿'),
+      ),
+      h(
+        'section',
+        { ref: menu.surface, className: 'novel-export-panel', 'aria-label': '导出设置' },
+        h('strong', null, '导出成稿'),
         h(
-          'label',
-          null,
-          '格式',
+          'div',
+          { className: 'novel-reading-export-options' },
           h(
-            'select',
-            {
-              'aria-label': '成稿格式',
-              value: format,
-              disabled: running,
-              onChange: (e) => setFormat(e.target.value),
-            },
-            h('option', { value: 'txt' }, 'TXT'),
-            h('option', { value: 'markdown' }, 'Markdown'),
-            h('option', { value: 'html' }, 'HTML 阅读版'),
+            'label',
+            null,
+            '格式',
+            h(
+              'select',
+              {
+                'aria-label': '成稿格式',
+                value: format,
+                disabled: running,
+                onChange: (e) => setFormat(e.target.value),
+              },
+              h('option', { value: 'txt' }, 'TXT'),
+              h('option', { value: 'markdown' }, 'Markdown'),
+              h('option', { value: 'html' }, 'HTML 阅读版'),
+            ),
           ),
+          h(
+            'button',
+            {
+              type: 'button',
+              'data-variant': 'primary',
+              disabled: running || hasLocalDraft,
+              onClick: download,
+            },
+            running ? '正在导出…' : '下载成稿',
+          ),
+          running
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => {
+                    controller.current?.abort();
+                    setRunning(false);
+                    setMessage('已取消，未下载文件。');
+                  },
+                },
+                '取消导出',
+              )
+            : null,
         ),
         h(
-          'button',
-          { type: 'button', disabled: running || hasLocalDraft, onClick: download },
-          running ? '正在导出…' : '下载成稿',
+          'p',
+          null,
+          hasLocalDraft
+            ? '先保存当前本机修改，避免成稿遗漏它们。'
+            : format === 'txt'
+              ? '按目录导出纯文字正文。含插图请选 Markdown 或 HTML。'
+              : '按目录导出正文和插图。完整备份请到书库下载。',
         ),
-        running
-          ? h(
-              'button',
-              {
-                type: 'button',
-                onClick: () => {
-                  controller.current?.abort();
-                  setRunning(false);
-                  setMessage('已取消，未下载文件。');
-                },
-              },
-              '取消导出',
-            )
-          : null,
+        message ? h('p', { role: 'status', 'aria-live': 'polite' }, message) : null,
       ),
-      h(
-        'p',
-        null,
-        hasLocalDraft
-          ? '先保存当前本机修改，避免成稿遗漏它们。'
-          : '按当前章节目录导出正式正文，不含未接受候选；完整备份仍在小说库。',
-      ),
-      message ? h('p', { role: 'status', 'aria-live': 'polite' }, message) : null,
     );
   };
 }

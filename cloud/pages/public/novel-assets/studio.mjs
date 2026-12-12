@@ -45,6 +45,9 @@ export function mountLibrary(
       signature = JSON.stringify([value, card.stopping, card.error]);
     if (card.signature === signature) return; // Native token deltas do not reset focus/disclosure.
     card.signature = signature;
+    // The import receipt has no live progress. Only count the book's current conversations.
+    card.stats.hidden = value.phase !== 'ready' || !value.rows.length;
+    card.stats.textContent = card.stats.hidden ? '' : value.rows.length + ' 段对话';
     const owner = root.ownerDocument ?? root,
       area = card.activity;
     const focused = area.contains(owner.activeElement) ? owner.activeElement : null;
@@ -173,8 +176,6 @@ export function mountLibrary(
     for (const node of $('books').querySelectorAll('.book')) {
       node.hidden = !node.querySelector('h3').textContent.toLocaleLowerCase().includes(term);
       if (!node.hidden) visible++;
-      const mark = node.querySelector('.book-monogram');
-      if (mark) mark.textContent = [...node.querySelector('h3').textContent][0] || '书';
     }
     if ($('library-count')) $('library-count').textContent = visible + (trashView ? ' 本已删除' : ' 部作品');
     if ($('library-empty')) {
@@ -208,6 +209,7 @@ export function mountLibrary(
       'create-next',
       'create-back',
       'create-dismiss',
+      'show-trash',
     ])
       if ($(id)) $(id).disabled = value;
     $('cancel').hidden = !value || !cancelable;
@@ -225,16 +227,23 @@ export function mountLibrary(
     window.location.assign(`/?novel=${encodeURIComponent(book.id)}`);
   }
   let loadGeneration = 0;
-  async function loadBooks() {
+  async function loadBooks(showDeleted = trashView) {
     const generation = ++loadGeneration;
     let invalid = [];
     const onUnavailable = (ids) => {
       invalid = ids;
     };
-    const books = trashView
+    const books = showDeleted
       ? await client.trash({ onUnavailable })
       : await client.list(undefined, onUnavailable);
     if (disposed || generation !== loadGeneration) return null;
+    // Only switch the heading and action when the matching cards are ready.
+    // A failed request must leave the previous view and its controls together.
+    if (showDeleted !== trashView) {
+      trashView = showDeleted;
+      if ($('library-title')) $('library-title').textContent = trashView ? '回收站' : '我的小说';
+      ($('trash-label') ?? $('show-trash')).textContent = trashView ? '返回书库' : '回收站';
+    }
     $('books').parentNode?.querySelector?.('.book-warning')?.remove();
     if (invalid.length) {
       const warning = (root.ownerDocument ?? root).createElement('p');
@@ -253,46 +262,51 @@ export function mountLibrary(
         node = owner.createElement('article');
       node.className = 'book';
       node.dataset.bookId = book.id;
-      for (const [tag, className, text] of [
-        ['h3', '', ''],
-        ['p', 'book-stats', ''],
-        ['div', 'actions', ''],
-      ]) {
-        const child = owner.createElement(tag);
-        child.className = className;
-        child.textContent = text;
-        node.append(child);
-      }
-      for (const [className, label] of [
-        ['open-book', '进入创作'],
-        ['backup-book quiet', '备份'],
-      ]) {
-        const button = owner.createElement('button');
-        button.className = className;
-        button.textContent = label;
-        node.querySelector('.actions').append(button);
-      }
+      const heading = owner.createElement(trashView ? 'div' : 'a');
+      heading.className = 'book-title-row';
+      const cover = owner.createElement('span');
+      cover.className = 'book-cover';
+      cover.setAttribute('aria-hidden', 'true');
+      // Stable across renames, filtering and returning from the recycle bin.
+      cover.dataset.ink = String(parseInt(book.id.slice(-2), 16) % 5);
+      cover.dataset.art = String(parseInt(book.id.slice(-4, -2), 16) % 3);
+      const info = owner.createElement('div'),
+        title = owner.createElement('h3'),
+        stats = owner.createElement('span'),
+        actions = owner.createElement('div');
+      title.textContent = title.title = decorateBook(book).title;
+      stats.className = 'book-stats';
+      stats.hidden = true;
+      info.append(title, stats);
+      heading.append(cover, info);
+      actions.className = 'actions';
+      node.append(heading, actions);
       if (trashView) {
-        node.querySelector('.actions').replaceChildren();
         const restore = owner.createElement('button');
         restore.type = 'button';
         restore.textContent = '恢复小说';
+        restore.dataset.variant = 'primary';
         restore.addEventListener('click', () => {
           if (!busy) management.show({ ...book, title: decorateBook(book).title }, 'restore', restore);
         });
-        node.querySelector('.actions').append(restore);
-        node.querySelector('h3').textContent = decorateBook(book).title;
+        actions.append(restore);
         $('books').append(node);
         continue;
       }
-      node.querySelector('h3').textContent = node.querySelector('h3').title = decorateBook(book).title;
-      const heading = owner.createElement('div');
-      heading.className = 'book-title-row';
-      const mark = owner.createElement('span');
-      mark.className = 'book-monogram';
-      mark.setAttribute('aria-hidden', 'true');
-      node.prepend(heading);
-      heading.append(mark, node.querySelector('h3'));
+      const enter = owner.createElement('button');
+      enter.type = 'button';
+      enter.className = 'open-book';
+      enter.textContent = '进入创作';
+      const visit = () => {
+        if (!busy) openBook(book).catch((error) => status(error.message, true));
+      };
+      enter.addEventListener('click', visit);
+      heading.href = '/?novel=' + encodeURIComponent(book.id);
+      heading.addEventListener('click', (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        visit();
+      });
       const tools = owner.createElement('details');
       tools.className = 'book-tools';
       const summary = owner.createElement('summary');
@@ -300,22 +314,21 @@ export function mountLibrary(
       const toolActions = owner.createElement('div');
       toolActions.className = 'book-tool-actions';
       tools.append(summary, toolActions);
-      toolActions.append(node.querySelector('.backup-book'));
-      node.querySelector('.actions').append(tools);
-      // The import receipt is not a live word-count/progress source.
-      node.querySelector('.book-stats').hidden = true;
+      const backup = owner.createElement('button');
+      backup.type = 'button';
+      backup.className = 'backup-book quiet';
+      backup.textContent = '备份';
+      backup.addEventListener('click', () => backupBook(book));
+      toolActions.append(backup);
+      actions.append(enter, tools);
       const activity = owner.createElement('section');
       activity.className = 'book-activity';
       activity.setAttribute('aria-label', '本书对话状态');
       activity.hidden = true;
-      node.insertBefore(activity, node.querySelector('.actions'));
-      const card = { book, node, activity, stopping: null, error: '' };
+      node.insertBefore(activity, actions);
+      const card = { book, node, activity, stats, stopping: null, error: '' };
       cards.set(book.id, card);
       renderActivity(card);
-      node.querySelector('.open-book').addEventListener('click', () => {
-        if (!busy) openBook(book).catch((error) => status(error.message, true));
-      });
-      node.querySelector('.backup-book').addEventListener('click', () => backupBook(book));
       for (const [action, label] of [
         ['restart', '重新开始'],
         ['delete', '删除整本书'],
@@ -347,7 +360,7 @@ export function mountLibrary(
         cancel.type = 'button';
         cancel.textContent = '取消改名';
         form.append(input, save, cancel);
-        node.append(form);
+        tools.append(form);
         toolActions.prepend(toggle);
         toggle.addEventListener('click', () => {
           if (!busy) {
@@ -360,6 +373,12 @@ export function mountLibrary(
           if (!busy) {
             form.hidden = true;
             toggle.focus();
+          }
+        });
+        form.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape' && !event.isComposing) {
+            event.preventDefault();
+            cancel.click();
           }
         });
         form.addEventListener('submit', async (event) => {
@@ -378,6 +397,7 @@ export function mountLibrary(
             if (!disposed) {
               form.hidden = true;
               updatePresentation();
+              if (tools.open) toggle.focus();
               status('书名已更新，书稿与对话未改动。');
             }
           } catch (error) {
@@ -424,11 +444,11 @@ export function mountLibrary(
       controller = null;
     }
   }
-  async function refresh() {
+  async function refresh(showDeleted = trashView) {
     if (busy) return;
     status('正在读取书库…');
     try {
-      const [count] = await Promise.all([loadBooks(), refreshActivity?.()]);
+      const [count] = await Promise.all([loadBooks(showDeleted), refreshActivity?.()]);
       if (count === null) return;
       status($('library-empty') ? '' : count ? `${count} 本小说` : '还没有小说。新建一本，或导入已有作品。');
     } catch (error) {
@@ -503,6 +523,7 @@ export function mountLibrary(
   }
   $('new-book')?.addEventListener('click', () => {
     if (busy) return;
+    $('new-book').setAttribute('aria-expanded', 'true');
     $('create-guide').hidden = false;
     showCreateStep(1);
   });
@@ -513,6 +534,7 @@ export function mountLibrary(
   $('create-dismiss')?.addEventListener('click', () => {
     if (busy) return;
     $('create-guide').hidden = true;
+    $('new-book').setAttribute('aria-expanded', 'false');
     $('new-book').focus();
   });
   $('seed-form').addEventListener('submit', async (event) => {
@@ -617,14 +639,9 @@ export function mountLibrary(
     status('已取消，未上传。');
   });
   $('cancel').addEventListener('click', () => controller?.abort());
-  $('refresh').addEventListener('click', refresh);
+  $('refresh').addEventListener('click', () => refresh());
   $('book-search')?.addEventListener('input', filterBooks);
-  $('show-trash')?.addEventListener('click', async () => {
-    if (busy) return;
-    trashView = !trashView;
-    ($('trash-label') ?? $('show-trash')).textContent = trashView ? '返回书库' : '回收站';
-    await refresh();
-  });
+  $('show-trash')?.addEventListener('click', () => refresh(!trashView));
   refresh();
   const unsubscribe = subscribeBooks?.(updatePresentation);
   const unsubscribeActivity = subscribeActivity?.(updatePresentation);

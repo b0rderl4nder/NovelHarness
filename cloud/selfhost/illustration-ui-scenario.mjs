@@ -76,6 +76,26 @@ export async function verifyIllustrationUi({ page, context, origin, book, editor
     origin + '/api/novels/' + book.id + '/image-preview/' + digest + '?size=thumb',
   );
   assert.deepEqual(thumb, [320, 180]);
+  await page.getByRole('button', { name: '▧ 插图', exact: true }).click();
+  const gallery = page.getByRole('dialog', { name: '插画图集', exact: true });
+  await expect(gallery).toBeVisible();
+  await expect(gallery.locator('.novel-gallery-content')).toHaveAttribute('aria-busy', 'false');
+  const others = gallery.getByRole('button', { name: '其他插图' });
+  if (await others.isVisible()) await others.click();
+  const choice = gallery.locator('.novel-gallery-thumb').first();
+  await expect(choice).toBeVisible();
+  await expect(gallery.locator('.novel-gallery-frame img').first()).toHaveAttribute('src', /size=thumb/);
+  await gallery.locator('.novel-gallery-frame').first().click();
+  await expect(page.locator('dialog.novel-illustration-lightbox')).toBeVisible();
+  await page.getByRole('button', { name: '关闭大图', exact: true }).click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'false');
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  assert(await gallery.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await gallery.getByRole('button', { name: '取消选择' }).click();
+  await page.keyboard.press('Escape');
+  await expect(gallery).toBeHidden();
+  assert.equal(await readEditor(editor), inserted);
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await waitResponsiveLayout(page);

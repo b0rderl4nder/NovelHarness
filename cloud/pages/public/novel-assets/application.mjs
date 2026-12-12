@@ -306,6 +306,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                   ? navigation.manuscript()
                   : navigation.dialogue(),
           },
+          icon(React, state.assistant ? 'left' : 'spark'),
           bookId ? (state.assistant ? '返回书稿' : '创作助手') : state.assistant ? '返回书库' : '对话历史',
         ),
         resetError ? h('p', { role: 'alert', className: 'novel-reset-error' }, resetError) : null,
@@ -339,38 +340,51 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         // Exactly one original Conversation subtree, kept mounted while browsing
         // the manuscript so streaming, approvals and the unsent draft survive.
         h(
-          'aside',
-          {
-            className: 'novel-desk-assistant',
-            id: assistantId,
-            'aria-label': '创作助手对话',
-            hidden: !state.assistant,
-          },
-          conversation,
+          'div',
+          { className: 'novel-assistant-column' },
+          h(
+            'aside',
+            {
+              className: 'novel-desk-assistant',
+              id: assistantId,
+              'aria-label': '创作助手对话',
+              hidden: !state.assistant,
+            },
+            conversation,
+            bookId && session.blank && !session.running && !needsAnswer
+              ? h(
+                  'div',
+                  { className: 'novel-conversation-intro' },
+                  icon(React, 'spark'),
+                  h('strong', null, '创作助手'),
+                  h('span', null, '输入写作要求，或用 @ 引用书中资料。'),
+                )
+              : null,
+          ),
+          bookId
+            ? h(
+                'section',
+                {
+                  className: 'novel-author-dock',
+                  'aria-label': '创作要求与操作',
+                  'data-pending-interaction': needsAnswer ? 'true' : 'false',
+                  hidden: !state.assistant && !state.authorInput && !needsAnswer,
+                },
+                h('div', {
+                  className: 'novel-author-input',
+                  ref: bindSessionComposerHost,
+                  'data-session-id': session.id,
+                }),
+                h(
+                  'details',
+                  { className: 'novel-author-shortcuts', open: !state.compact },
+                  h('summary', null, '写作操作'),
+                  h('div', { className: 'novel-author-actions', ref: setActionHost }),
+                ),
+              )
+            : null,
         ),
       ),
-      bookId
-        ? h(
-            'section',
-            {
-              className: 'novel-author-dock',
-              'aria-label': '创作要求与操作',
-              'data-pending-interaction': needsAnswer ? 'true' : 'false',
-              hidden: !state.assistant && !state.authorInput && !needsAnswer,
-            },
-            h('div', {
-              className: 'novel-author-input',
-              ref: bindSessionComposerHost,
-              'data-session-id': session.id,
-            }),
-            h(
-              'details',
-              { className: 'novel-author-shortcuts', open: !state.compact },
-              h('summary', null, '写作操作'),
-              h('div', { className: 'novel-author-actions', ref: setActionHost }),
-            ),
-          )
-        : null,
     );
   }
   function NovelSidebar({ collapsed, settings, useSessions, useWorkspaces }) {
@@ -420,7 +434,12 @@ export function installApplication(ctx, React, { createPortal } = {}) {
       },
       h(
         'button',
-        { className: 'novel-studio-brand', onClick: navigation.library, title: '小说库' },
+        {
+          className: 'novel-studio-brand',
+          onClick: navigation.library,
+          title: '小说库',
+          'aria-label': '小说工作台',
+        },
         icon(React, 'book'),
         wide ? h('span', null, '小说工作台') : null,
       ),
@@ -434,7 +453,6 @@ export function installApplication(ctx, React, { createPortal } = {}) {
           'aria-expanded': wide,
         },
         icon(React, 'panel'),
-        wide ? h('span', null, '收起导航') : null,
       ),
       h(
         'nav',
@@ -486,7 +504,8 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                       }
                     },
                   },
-                  '＋ 新对话',
+                  icon(React, 'plus'),
+                  '新对话',
                 )
               : null,
             ...conversations.slice(0, visible).map((row) =>
@@ -505,7 +524,8 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                       navigation.dialogue();
                     },
                   },
-                  (row.running ? '◌ ' : '') + title(row),
+                  icon(React, 'chat'),
+                  h('span', null, (row.running ? '◌ ' : '') + title(row)),
                 ),
                 h(TitleEditor, {
                   value: title(row),
@@ -629,8 +649,13 @@ export function installApplication(ctx, React, { createPortal } = {}) {
       h(
         'header',
         { className: 'novel-app-heading' },
-        h('h1', null, '我的小说'),
-        h('button', { id: 'new-book', type: 'button' }, icon(React, 'plus'), '新建小说'),
+        h('h1', { id: 'library-title' }, '我的小说'),
+        h(
+          'button',
+          { id: 'new-book', type: 'button', 'aria-controls': 'create-guide', 'aria-expanded': false },
+          icon(React, 'plus'),
+          '新建小说',
+        ),
       ),
       h(
         'section',
@@ -735,11 +760,11 @@ export function installApplication(ctx, React, { createPortal } = {}) {
           ),
           h(
             'button',
-            { id: 'show-trash', type: 'button' },
+            { id: 'show-trash', type: 'button', 'aria-controls': 'books' },
             icon(React, 'trash'),
             h('span', { id: 'trash-label' }, '回收站'),
           ),
-          h('button', { id: 'refresh' }, icon(React, 'refresh'), '刷新'),
+          h('button', { id: 'refresh', type: 'button' }, icon(React, 'refresh'), '刷新'),
         ),
       ),
       h('div', { id: 'books', className: 'books' }),
@@ -904,7 +929,11 @@ export function installApplication(ctx, React, { createPortal } = {}) {
           'section',
           { className: 'novel-account-note' },
           h('h2', null, '保留访问凭证'),
-          h('p', null, '打开书库时会续期一年。清除 Cookie 或长期未访问导致身份过期后，无法自动找回原空间。请定期备份作品。'),
+          h(
+            'p',
+            null,
+            '打开书库时会续期一年。清除 Cookie 或长期未访问导致身份过期后，无法自动找回原空间。请定期备份作品。',
+          ),
         ),
         h(
           'section',
@@ -994,11 +1023,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
       h(AccountHeading),
       h(SpaceSummary),
       h(DeploymentStatus),
-      h(
-        'button',
-        { type: 'button', onClick: () => modelLauncher?.('novel-illustrations') },
-        '插图生成设置',
-      ),
+      h('button', { type: 'button', onClick: () => modelLauncher?.('novel-illustrations') }, '插图生成设置'),
       configured === null
         ? null
         : h(

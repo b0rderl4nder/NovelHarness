@@ -72,6 +72,18 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     await page.setViewportSize({ width, height: 900 });
     await waitResponsiveLayout(page);
     await overflow();
+    const toolbar = page.locator('.novel-library-tools');
+    await expect(toolbar).toBeVisible();
+    assert(
+      await toolbar.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth + 1 &&
+          [...el.querySelectorAll('button, .import-button')].every(
+            (b) => !b.offsetWidth || (b.scrollWidth <= b.clientWidth + 1 && b.offsetHeight <= 52),
+          ),
+      ),
+      'Library controls must not clip or wrap into vertical labels.',
+    );
     const boxes = await page.locator('.book:visible').evaluateAll((nodes) =>
       nodes.map((node) => {
         const rect = node.getBoundingClientRect(),
@@ -145,6 +157,48 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     await expect
       .poll(async () => (await page.locator('.novel-ms-body .cm-editor').boundingBox())?.height ?? 0)
       .toBeGreaterThan(size.height * (size.width === 320 ? 0.68 : 0.75));
+    await overflow();
+    const bounds = () => page.locator('.novel-ms-body .cm-editor').boundingBox();
+    const baseline = await bounds();
+    const control = (name) => page.getByRole('button', { name, exact: true });
+    const launch = control('专注写作');
+    await launch.click();
+    await expect(control('退出专注')).toBeVisible();
+    await expect(page.locator('.novel-desk-bar')).toBeHidden();
+    await expect.poll(async () => (await bounds()).height).toBeGreaterThan(baseline.height + 40);
+    await expect
+      .poll(async () => {
+        const box = await bounds();
+        return Math.abs(box.x + box.width / 2 - size.width / 2);
+      })
+      .toBeLessThan(3);
+    await control('展开章节目录').click();
+    const chapterSearch = page.getByRole('searchbox', { name: '搜索章节', exact: true });
+    await chapterSearch.fill('不存在的章节');
+    await page.keyboard.press('Escape');
+    await expect(control('退出专注')).toBeVisible();
+    await expect(control('展开章节目录')).toBeFocused();
+    await control('展开章节目录').click();
+    await expect(chapterSearch).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(chapterSearch).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(launch).toBeVisible();
+    await control('文稿选项').click();
+    const menu = page.getByRole('navigation', { name: '书稿功能', exact: true });
+    await expect(menu).toBeVisible();
+    await expect.poll(async () => (await bounds()).height).toEqual(baseline.height);
+    const sizeMenu = menu.getByRole('combobox', { name: '字号', exact: true });
+    await sizeMenu.selectOption('20');
+    await expect(editor).toHaveCSS('font-size', '20px');
+    await sizeMenu.selectOption('auto');
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await page.locator('.novel-reading-export > summary').click();
+    await expect(page.locator('.novel-export-panel')).toBeVisible();
+    await expect.poll(async () => (await bounds()).height).toEqual(baseline.height);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.novel-export-panel')).toBeHidden();
     await overflow();
   }
   await page.setViewportSize(restoreSize);
@@ -245,6 +299,18 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   await expect(splitter).toBeVisible();
   const assistant = page.getByRole('complementary', { name: '创作助手对话', exact: true });
   const beforeWidth = (await assistant.boundingBox()).width;
+  const verifyComposer = async () => {
+    const input = await page.locator('.novel-author-dock').boundingBox();
+    const chat = await assistant.boundingBox();
+    const proseBox = await page.locator('.novel-ms-body .cm-editor').boundingBox();
+    assert(Math.abs(input.x - chat.x) < 2 && Math.abs(input.width - chat.width) < 2);
+    assert(
+      proseBox.y + proseBox.height > input.y + input.height - 40,
+      'Chat must not take space below the manuscript.',
+    );
+    assert(await page.locator('.novel-author-input').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  };
+  await verifyComposer();
   const composer = page.locator('[contenteditable="true"]:not(.cm-content):visible').first();
   await composer.fill('调整面板时保留的未发送创作要求');
   const retainedNode = await assistant.evaluateHandle((node) => node.firstElementChild);
@@ -255,6 +321,7 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   await page.mouse.up();
   const resizedWidth = (await assistant.boundingBox()).width;
   assert(resizedWidth > beforeWidth + 100, 'Dragging must widen the actual native assistant.');
+  await verifyComposer();
   assert.equal(
     await assistant.evaluate((node, child) => node.firstElementChild === child, retainedNode),
     true,

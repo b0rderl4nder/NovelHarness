@@ -7,22 +7,27 @@ import { createHash } from 'node:crypto';
 const sha = (value) => createHash('sha256').update(value).digest('hex');
 
 // The pinned upstream adapter is exercised, not a mock of its encoding behavior.
-const upstream = await readFile(
-  new URL(
-    '../official/node_modules/@cloudflare/computer/dist/backends/worker-shell/index.js',
-    import.meta.url,
-  ),
-  'utf8',
-);
-const region = upstream.match(
-  /\/\/#region src\/backends\/worker-shell\/adapter\.ts\r?\n([\s\S]*?)\/\/#endregion/,
-);
-assert(region?.[1].includes('var WorkspaceFsAdapter = class'), 'Pinned upstream adapter seam changed.');
-const { WorkspaceFsAdapter } = await import(
-  'data:text/javascript;base64,' +
-    Buffer.from(region[1] + '\nexport { WorkspaceFsAdapter };').toString('base64')
-);
-function fixture(text) {
+async function loadAdapter() {
+  const upstream = await readFile(
+    new URL(
+      '../official/node_modules/@cloudflare/computer/dist/backends/worker-shell/index.js',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const region = upstream.match(
+    /\/\/#region src\/backends\/worker-shell\/adapter\.ts\r?\n([\s\S]*?)\/\/#endregion/,
+  );
+  assert(region?.[1].includes('var WorkspaceFsAdapter = class'), 'Pinned upstream adapter seam changed.');
+  return import(
+    'data:text/javascript;base64,' +
+      Buffer.from(region[1] + '\nexport { WorkspaceFsAdapter };').toString('base64')
+  );
+}
+// Register the tests synchronously so a top-level await cannot defer this suite.
+let adapter;
+async function fixture(text) {
+  const { WorkspaceFsAdapter } = await (adapter ??= loadAdapter());
   const memory = new InMemoryFs({ '/workspace/in.md': text, '/workspace/out.md': '原稿不能损坏' });
   const facade = {
     async readFile(path, options) {
@@ -79,7 +84,7 @@ for (const [name, command, expected] of [
   ],
 ])
   test('shell encoding: ' + name + ' preserves exact UTF-8 bytes', async () => {
-    const f = fixture(original);
+    const f = await fixture(original);
     const result = await f.shell.exec(command);
     assert.equal(result.exitCode, 0, result.stderr);
     const actual = await f.memory.readFileBuffer('/workspace/out.md');
@@ -92,14 +97,14 @@ for (const [name, command, expected] of [
 
 test('shell encoding: 600 KiB Chinese rewrite remains byte-identical after repeated redirects', async () => {
   const large = original + '中文长篇，完整改写不应转码。🌧️\r\n'.repeat(14000);
-  const f = fixture(large);
+  const f = await fixture(large);
   const result = await f.shell.exec('cat in.md > out.md; cat out.md > in.md; cat in.md > out.md');
   assert.equal(result.exitCode, 0, result.stderr);
   assert.equal(sha(await f.memory.readFileBuffer('/workspace/out.md')), sha(large));
 });
 
 test('shell encoding: explicit read/write/append encodings are honored without guessing content', async () => {
-  const f = fixture(original),
+  const f = await fixture(original),
     bytes = Buffer.from(original);
   for (const encoding of ['utf8', 'latin1', 'binary', 'hex', 'base64']) {
     assert.equal(await f.fs.readFile('/workspace/in.md', { encoding }), bytes.toString(encoding));

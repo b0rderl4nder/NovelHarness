@@ -1,3 +1,5 @@
+import { useDisclosure } from './workspace-navigation.mjs';
+import { icon } from './ui-icons.mjs';
 // Metadata edits use original native owners, not an AI prompt or copied title map.
 export function cleanTitle(value) {
   const title = String(value ?? '')
@@ -35,8 +37,11 @@ export function createTitleEditor(React) {
       [original, setOriginal] = React.useState(''),
       [busy, setBusy] = React.useState(false),
       [error, setError] = React.useState('');
+    const menu = useDisclosure(React, editing, () => {
+      if (!pending.current && label === '书名' && draft === original) setEditing(false);
+    });
     const input = React.useRef(null),
-      launcher = React.useRef(null),
+      launcher = menu.trigger,
       pending = React.useRef(false),
       wasEditing = React.useRef(false);
     React.useEffect(() => {
@@ -86,14 +91,15 @@ export function createTitleEditor(React) {
             }
           },
         },
-        h('span', { 'aria-hidden': true }, '✎ '),
-        buttonLabel,
+        icon(React, 'edit'),
+        h('span', null, buttonLabel),
       ),
       editing
         ? h(
             'form',
             {
               className: 'novel-title-form',
+              ref: menu.surface,
               'aria-label': '修改' + label,
               onSubmit: async (event) => {
                 event.preventDefault();

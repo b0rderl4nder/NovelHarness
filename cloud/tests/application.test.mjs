@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installApplication } from '../pages/public/novel-assets/application.mjs';
 
+// Assert ownership and uniqueness independent of toolbar child positions.
+function assistantPart(desk, name) {
+  const columns = desk.children
+    .find((node) => node?.props?.className === 'novel-desk-panes')
+    .children.filter((node) => node?.props?.className === 'novel-assistant-column');
+  assert.equal(columns.length, 1);
+  const matches = columns[0].children.filter((node) => node?.props?.className === name);
+  assert.equal(matches.length, 1);
+  return matches[0];
+}
+
 test('model settings are orthogonal to main navigation; only an explicit book link changes the book intent', () => {
   const before = Object.fromEntries(
     ['location', 'history', 'sessionStorage'].map((key) => [
@@ -111,23 +122,23 @@ test('one native composer is portalled only into its own session host; toggling 
     const props = { useSessions: (select) => select(catalog), conversation: {} };
     assert.equal(compose({ composer: native, sessionId: row.id }), native);
     assert.equal(compose({ composer: native }), native);
-    const dock = Desk(props).children[2];
+    const dock = assistantPart(Desk(props), 'novel-author-dock');
     assert.equal(dock.props.hidden, true);
     statuses.set('other-session', { pendingInteraction: { kind: 'question' } });
     assert.equal(
-      Desk(props).children[2].props.hidden,
+      assistantPart(Desk(props), 'novel-author-dock').props.hidden,
       true,
       'Another conversation cannot reveal this input.',
     );
     for (const kind of ['question', 'approval', 'plan-review']) {
       statuses.set(row.id, { pendingInteraction: { kind } });
-      assert.equal(Desk(props).children[2].props.hidden, false);
+      assert.equal(assistantPart(Desk(props), 'novel-author-dock').props.hidden, false);
       assert.equal(Desk(props).props['data-assistant'], 'closed', 'Answering never forces navigation.');
     }
     statuses.delete(row.id);
-    assert.equal(Desk(props).children[2].props.hidden, true);
+    assert.equal(assistantPart(Desk(props), 'novel-author-dock').props.hidden, true);
     navigation.authorInput(true);
-    assert.equal(Desk(props).children[2].props.hidden, false);
+    assert.equal(assistantPart(Desk(props), 'novel-author-dock').props.hidden, false);
     const host = { dataset: { sessionId: row.id } };
     dock.children[0].props.ref(host);
     const first = compose({ composer: native, sessionId: row.id });
@@ -141,7 +152,7 @@ test('one native composer is portalled only into its own session host; toggling 
     assert.equal(Desk(props).props['data-assistant'], 'open');
     navigation.dialogue();
     navigation.authorInput(false);
-    assert.equal(Desk(props).children[2].props.hidden, false);
+    assert.equal(assistantPart(Desk(props), 'novel-author-dock').props.hidden, false);
     assert.deepEqual(compose({ composer: native, sessionId: row.id }), first);
     assert.equal(compose({ composer: native, sessionId: 'another-session' }), native);
     const next = {
@@ -153,7 +164,7 @@ test('one native composer is portalled only into its own session host; toggling 
     catalog.byId[next.id] = next;
     // DOM attributes are committed after render; use the React session binding,
     // never a previous book's DOM attribute, to decide where input belongs.
-    Desk(props).children[2].children[0].props.ref(host);
+    assistantPart(Desk(props), 'novel-author-dock').children[0].props.ref(host);
     assert.equal(compose({ composer: native, sessionId: next.id }).host, host);
     assert.equal(compose({ composer: native, sessionId: row.id }), native);
     dock.children[0].props.ref(null);
@@ -211,10 +222,7 @@ test('unlinked historical conversations stay in the SAME shell, hidden until exp
     const props = { useSessions: (select) => select(catalog), conversation: nativeConversation };
     const initial = Desk(props);
     assert.equal(initial.props['data-has-book'], 'false');
-    const assistantIn = (desk) =>
-      desk.children[1].children.find(
-        (node) => node?.type === 'aside' && node.props.className === 'novel-desk-assistant',
-      );
+    const assistantIn = (desk) => assistantPart(desk, 'novel-desk-assistant');
     assert.equal(assistantIn(initial).props.hidden, true);
     navigation.dialogue();
     const opened = Desk(props);

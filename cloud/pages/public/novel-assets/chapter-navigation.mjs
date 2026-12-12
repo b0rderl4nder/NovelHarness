@@ -1,3 +1,5 @@
+import { icon } from './ui-icons.mjs';
+import { useDisclosure } from './workspace-navigation.mjs';
 export function createChapterNavigation(React) {
   const h = React.createElement;
   return function ChapterNavigation({
@@ -18,6 +20,7 @@ export function createChapterNavigation(React) {
   }) {
     const [query, setQuery] = React.useState('');
     const [visible, setVisible] = React.useState(40);
+    const menu = useDisclosure(React, expanded, () => onExpandedChange(false));
     const directoryId = React.useId();
     const titleId = React.useId();
     const chapters = documents.filter((doc) => doc.category === 'chapter');
@@ -45,14 +48,22 @@ export function createChapterNavigation(React) {
           {
             type: 'button',
             className: 'novel-chapter-selector',
+            ref: menu.trigger,
             disabled,
+            title: chapters[current]?.title || '展开章节目录',
             'aria-label': '展开章节目录',
             'aria-expanded': expanded,
             'aria-controls': expanded ? directoryId : undefined,
             'aria-describedby': titleId,
-            onClick: () => onExpandedChange(!expanded),
+            onClick: () => {
+              if (!expanded) {
+                setQuery('');
+                setVisible(40);
+              }
+              onExpandedChange(!expanded);
+            },
           },
-          h('span', { 'aria-hidden': true }, expanded ? '▾' : '▸'),
+          icon(React, 'list'),
           h(
             'span',
             { id: titleId, className: 'novel-chapter-current' },
@@ -61,6 +72,7 @@ export function createChapterNavigation(React) {
               (drafts.some((d) => d.path === path) ? '草稿 · ' + path.split('/').pop() : '选择章节'),
           ),
           h('small', null, chapters.length + ' 章' + (drafts.length ? ' · ' + drafts.length + ' 草稿' : '')),
+          icon(React, 'down'),
         ),
         h(
           'div',
@@ -75,7 +87,8 @@ export function createChapterNavigation(React) {
                   'aria-label': '改标题',
                   onClick: onRename,
                 },
-                '✎ 改标题',
+                icon(React, 'edit'),
+                h('span', null, '改标题'),
               )
             : null,
           h(
@@ -83,24 +96,26 @@ export function createChapterNavigation(React) {
             {
               disabled: disabled || current <= 0,
               'aria-label': '上一章',
+              title: '上一章',
               onClick: () => choose(chapters[current - 1].path),
             },
-            '←',
+            icon(React, 'left'),
           ),
           h(
             'button',
             {
               disabled: disabled || current < 0 || current >= chapters.length - 1,
               'aria-label': '下一章',
+              title: '下一章',
               onClick: () => choose(chapters[current + 1].path),
             },
-            '→',
+            icon(React, 'right'),
           ),
           onAdd
             ? h(
                 'button',
                 { type: 'button', disabled, onClick: onAdd, 'aria-label': '＋ 新章', title: '新建章节' },
-                h('span', { 'aria-hidden': true }, '＋'),
+                icon(React, 'plus'),
                 h('span', { className: 'novel-chapter-add-label', 'aria-hidden': true }, ' 新章'),
               )
             : null,
@@ -109,11 +124,35 @@ export function createChapterNavigation(React) {
       expanded
         ? h(
             'section',
-            { id: directoryId, className: 'novel-chapter-directory', 'aria-label': '章节目录' },
+            {
+              id: directoryId,
+              ref: menu.surface,
+              className: 'novel-chapter-directory',
+              'aria-label': '章节目录',
+            },
+            h(
+              'header',
+              null,
+              h('strong', null, '章节目录'),
+              h('small', null, '共 ' + chapters.length + ' 章'),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  'aria-label': '关闭章节目录',
+                  onClick: () => {
+                    onExpandedChange(false);
+                    menu.trigger.current?.focus();
+                  },
+                },
+                icon(React, 'close'),
+              ),
+            ),
             h('input', {
               type: 'search',
               'aria-label': '搜索章节',
-              placeholder: '标题、编号或路径',
+              placeholder: '搜索章名、章号或路径',
+              autoFocus: globalThis.matchMedia?.('(pointer: fine)').matches,
               value: query,
               onChange: (e) => {
                 setQuery(e.target.value);
@@ -121,9 +160,32 @@ export function createChapterNavigation(React) {
               },
             }),
             warning ? h('p', { role: 'status' }, warning) : null,
-            onRecovery ? h('button', { type: 'button', disabled, onClick: onRecovery }, '回收与恢复') : null,
+            onRecovery
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled,
+                    onClick: () => {
+                      onExpandedChange(false);
+                      onRecovery();
+                    },
+                  },
+                  '回收与恢复',
+                )
+              : null,
             chapters.length > 1 || outlineCount > 1
-              ? h('button', { disabled, onClick: onReorder }, '调整顺序')
+              ? h(
+                  'button',
+                  {
+                    disabled,
+                    onClick: () => {
+                      onExpandedChange(false);
+                      onReorder();
+                    },
+                  },
+                  '调整顺序',
+                )
               : null,
             h(
               'div',

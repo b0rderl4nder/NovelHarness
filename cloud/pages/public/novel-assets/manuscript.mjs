@@ -25,6 +25,9 @@ import {
   assertBookSaved,
 } from './draft-cache.mjs';
 import { normalizeReadingPosition } from '../../../worker/shared/reading-position.mjs';
+import { icon } from './ui-icons.mjs';
+import { useTypesetting } from './studio-theme.mjs';
+import { useDisclosure } from './workspace-navigation.mjs';
 import { createChapterNavigation } from './chapter-navigation.mjs';
 import { createContentManagement } from './content-management.mjs';
 import { createChapterOrderEditor } from './chapter-order-editor.mjs';
@@ -199,6 +202,15 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     const [opening, setOpening] = useState(null);
     const [documentOptions, setDocumentOptions] = useState(false);
     const [chapterDirectory, setChapterDirectory] = useState(false);
+    const [chapterHost, setChapterHost] = useState(null);
+    const [toolsHost, setToolsHost] = useState(null);
+    const typesetting = useTypesetting(React);
+    const [quiet, setQuiet] = useState(false);
+    const toolsMenu = useDisclosure(React, embedded && documentOptions, () => setDocumentOptions(false));
+    const renderNavigator = (node) =>
+      embedded && chapterHost && createPortal ? createPortal(node, chapterHost, 'chapter-switcher') : node;
+    const renderTools = (node) =>
+      embedded && toolsHost && createPortal ? createPortal(node, toolsHost, 'document-tools') : node;
     const [management, setManagement] = useState(null);
     const documentOptionsId = React.useId();
     const workspaceMenuId = React.useId();
@@ -1816,6 +1828,35 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         ),
       );
     }
+    const canFocus =
+      embedded &&
+      panel === 'chapter' &&
+      !!document &&
+      !history &&
+      !order &&
+      !management &&
+      !conflict &&
+      !review &&
+      !showImportRecords &&
+      !liveCandidate;
+    useEffect(() => {
+      if (!canFocus) setQuiet(false);
+    }, [canFocus]);
+    useEffect(() => {
+      if (!quiet || chapterDirectory || documentOptions) return;
+      const escape = (event) => {
+        if (
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          !event.isComposing &&
+          !event.target.closest?.('dialog, [role="dialog"], .novel-chapter-rename, .novel-ms-new')
+        ) {
+          setQuiet(false);
+        }
+      };
+      globalThis.document.addEventListener('keydown', escape);
+      return () => globalThis.document.removeEventListener('keydown', escape);
+    }, [quiet, chapterDirectory, documentOptions]);
     const showDocumentTools =
       !!document &&
       !opening &&
@@ -1833,6 +1874,8 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         'data-session-id': sessionId,
         'data-outline-hash': document?.outlineHash ?? '',
         'data-view': view,
+        style: typesetting.style,
+        'data-quiet': canFocus && quiet ? 'true' : undefined,
       },
       renderHeading(
         h(
@@ -1885,6 +1928,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       h(
         'div',
         { className: 'novel-workspace-header' },
+        embedded && createPortal ? h('div', { className: 'novel-chapter-slot', ref: setChapterHost }) : null,
         h(
           'nav',
           { className: 'novel-ms-tabs', 'aria-label': '书稿区域', 'aria-busy': !!opening },
@@ -1915,6 +1959,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                 'aria-pressed': view === key,
                 onClick: () => browsePanel(key),
               },
+              embedded ? icon(React, key === 'chapter' ? 'pen' : 'outline') : null,
               label,
             ),
           ),
@@ -1927,9 +1972,11 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                 {
                   type: 'button',
                   className: 'novel-ms-options-toggle',
+                  ref: toolsMenu.trigger,
                   disabled: busy || !listing,
                   'aria-label': '文稿选项',
                   'aria-expanded': documentOptions,
+                  'data-section-active': !['chapter', 'chapter-outline'].includes(view),
                   'aria-controls': documentOptions
                     ? embedded
                       ? workspaceMenuId
@@ -1937,14 +1984,43 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                     : undefined,
                   onClick: () => setDocumentOptions(!documentOptions),
                 },
-                '更多',
+                icon(React, 'more'),
+                h(
+                  'span',
+                  null,
+                  { outline: '大纲', reference: '设定', prompts: '提示词', run: '连写', proposals: '记录' }[
+                    view
+                  ] ?? '更多',
+                ),
               )
             : null,
         ),
         embedded && documentOptions
           ? h(
               'nav',
-              { id: workspaceMenuId, className: 'novel-workspace-more', 'aria-label': '书稿功能' },
+              {
+                id: workspaceMenuId,
+                ref: toolsMenu.surface,
+                className: 'novel-workspace-more',
+                'aria-label': '书稿功能',
+              },
+              h(
+                'header',
+                null,
+                h('strong', null, '创作工具'),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    'aria-label': '关闭文稿选项',
+                    onClick: () => {
+                      setDocumentOptions(false);
+                      toolsMenu.trigger.current?.focus();
+                    },
+                  },
+                  icon(React, 'close'),
+                ),
+              ),
               ...[
                 ['outline', '大纲'],
                 ['run', '连写'],
@@ -1958,11 +2034,16 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                     type: 'button',
                     disabled: busy,
                     'aria-pressed': view === key,
-                    onClick: () => browsePanel(key),
+                    onClick: () => {
+                      setDocumentOptions(false);
+                      browsePanel(key);
+                    },
                   },
                   label,
                 ),
               ),
+              panel === 'chapter' ? typesetting.controls : null,
+              h('div', { className: 'novel-tools-host', ref: setToolsHost }),
             )
           : null,
         h(
@@ -2073,6 +2154,25 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
               )
             : null,
         ),
+        canFocus
+          ? h(
+              'button',
+              {
+                className: 'novel-focus-toggle',
+                type: 'button',
+                onClick: () => {
+                  setQuiet(!quiet);
+                  setChapterDirectory(false);
+                  setDocumentOptions(false);
+                },
+                'aria-pressed': quiet,
+                'aria-label': quiet ? '退出专注' : '专注写作',
+                title: quiet ? '退出专注 (Esc)' : '专注写作',
+              },
+              icon(React, quiet ? 'restore' : 'focus'),
+              quiet ? h('span', null, '退出专注') : null,
+            )
+          : null,
       ),
       !listing
         ? null
@@ -2431,38 +2531,40 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                                 )
                               : null
                             : panel === 'chapter' || chapterOutline
-                              ? h(ChapterNavigation, {
-                                  documents: listing.documents,
-                                  path: chapterOutline ? lastChapter.current : document?.path,
-                                  disabled: busy || !!opening,
-                                  warning: listing.navigationWarning,
-                                  outlineCount: listing.outlineChapterCount,
-                                  onReorder: () => perform(beginChapterOrder),
-                                  onSelect: (path) =>
-                                    perform(async () => {
-                                      if ((await select(path)) && chapterOutline) setPanel('chapter');
-                                    }),
-                                  onAdd: chapterOutline ? undefined : () => setAdding(!adding),
-                                  onRecovery: () => manage('list'),
-                                  onRename: document?.path.startsWith('chapters/')
-                                    ? () => {
-                                        setChapterName(
-                                          document.outline?.title || document.chapterTitle || '',
-                                        );
-                                        setRenaming(!renaming);
-                                      }
-                                    : undefined,
-                                  renameDisabled:
-                                    busy || dirty || !!conflict || document?.outlineHash === undefined,
-                                  renameHint: dirty
-                                    ? '先保存正文修改，再改标题'
-                                    : '同步正文首行与关联章纲，不更改路径',
-                                  expanded: chapterDirectory,
-                                  onExpandedChange: (expanded) => {
-                                    setChapterDirectory(expanded);
-                                    if (expanded) wakeBookChanges(api);
-                                  },
-                                })
+                              ? renderNavigator(
+                                  h(ChapterNavigation, {
+                                    documents: listing.documents,
+                                    path: chapterOutline ? lastChapter.current : document?.path,
+                                    disabled: busy || !!opening,
+                                    warning: listing.navigationWarning,
+                                    outlineCount: listing.outlineChapterCount,
+                                    onReorder: () => perform(beginChapterOrder),
+                                    onSelect: (path) =>
+                                      perform(async () => {
+                                        if ((await select(path)) && chapterOutline) setPanel('chapter');
+                                      }),
+                                    onAdd: chapterOutline ? undefined : () => setAdding(!adding),
+                                    onRecovery: () => manage('list'),
+                                    onRename: document?.path.startsWith('chapters/')
+                                      ? () => {
+                                          setChapterName(
+                                            document.outline?.title || document.chapterTitle || '',
+                                          );
+                                          setRenaming(!renaming);
+                                        }
+                                      : undefined,
+                                    renameDisabled:
+                                      busy || dirty || !!conflict || document?.outlineHash === undefined,
+                                    renameHint: dirty
+                                      ? '先保存正文修改，再改标题'
+                                      : '同步正文首行与关联章纲，不更改路径',
+                                    expanded: chapterDirectory,
+                                    onExpandedChange: (expanded) => {
+                                      setChapterDirectory(expanded);
+                                      if (expanded) wakeBookChanges(api);
+                                    },
+                                  }),
+                                )
                               : panel === 'prompts'
                                 ? null
                                 : h(
@@ -2625,85 +2727,98 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                                           : null,
                                       )
                                     : null,
-                                  panel === 'chapter' &&
-                                    (!embedded || documentOptions) &&
-                                    !candidate &&
-                                    document.path.startsWith('chapters/')
-                                    ? h(ChapterFocus, {
-                                        key: 'chapter-focus:' + document.path,
-                                        document,
-                                        disabled: busy || dirty,
-                                        onReview: (focus) => perform(() => start('review', 'write', focus)),
-                                      })
-                                    : null,
-                                  documentOptions
-                                    ? h(
-                                        'section',
-                                        {
-                                          id: documentOptionsId,
-                                          className: 'novel-document-options',
-                                          'aria-label': '文稿选项',
-                                          key: 'document-options:' + document.path,
-                                        },
-                                        h('span', { className: 'novel-ms-path' }, document.path),
-                                        h(
-                                          'button',
-                                          {
-                                            disabled: busy,
-                                            onClick: () =>
-                                              perform(async () => {
-                                                setDocumentOptions(false);
-                                                await openHistory();
-                                              }),
-                                          },
-                                          '历史',
-                                        ),
-                                        dirty ? h('button', { onClick: downloadLocal }, '下载本地稿') : null,
-                                        h(
-                                          'button',
-                                          {
-                                            type: 'button',
-                                            disabled: busy,
-                                            onClick: () => browsePanel('proposals'),
-                                          },
-                                          '生成记录',
-                                        ),
-                                        !candidate && document.path.startsWith('chapters/')
-                                          ? h(
-                                              React.Fragment,
-                                              null,
-                                              h(
-                                                'button',
-                                                {
-                                                  type: 'button',
-                                                  disabled: busy || dirty || !!conflict,
-                                                  onClick: () => manage('clearChapter'),
-                                                },
-                                                '清空正文',
-                                              ),
-                                              h(
-                                                'button',
-                                                {
-                                                  type: 'button',
-                                                  disabled: busy || dirty || !!conflict,
-                                                  'data-variant': 'danger',
-                                                  onClick: () => manage('deleteChapter'),
-                                                },
-                                                '删除本章',
-                                              ),
-                                            )
-                                          : null,
-                                        h(
-                                          'button',
-                                          {
-                                            type: 'button',
-                                            disabled: busy || dirty || !!conflict,
-                                            onClick: () => manage('list'),
-                                          },
-                                          '回收与恢复',
-                                        ),
-                                      )
-                                    : null,
+                                  renderTools(
+                                    h(
+                                      React.Fragment,
+                                      null,
+                                      panel === 'chapter' &&
+                                        (!embedded || documentOptions) &&
+                                        !candidate &&
+                                        document.path.startsWith('chapters/')
+                                        ? h(ChapterFocus, {
+                                            key: 'chapter-focus:' + document.path,
+                                            document,
+                                            disabled: busy || dirty,
+                                            onReview: (focus) =>
+                                              perform(() => start('review', 'write', focus)),
+                                          })
+                                        : null,
+                                      documentOptions
+                                        ? h(
+                                            'section',
+                                            {
+                                              id: documentOptionsId,
+                                              className: 'novel-document-options',
+                                              'aria-label': '文稿选项',
+                                              key: 'document-options:' + document.path,
+                                            },
+                                            h(
+                                              'strong',
+                                              { className: 'novel-ms-path', title: document.path },
+                                              panel === 'chapter' ? '本章管理' : '文稿管理',
+                                            ),
+                                            h(
+                                              'button',
+                                              {
+                                                disabled: busy,
+                                                onClick: () =>
+                                                  perform(async () => {
+                                                    setDocumentOptions(false);
+                                                    await openHistory();
+                                                  }),
+                                              },
+                                              '历史',
+                                            ),
+                                            dirty
+                                              ? h('button', { onClick: downloadLocal }, '下载本地稿')
+                                              : null,
+                                            h(
+                                              'button',
+                                              {
+                                                type: 'button',
+                                                disabled: busy,
+                                                onClick: () => browsePanel('proposals'),
+                                              },
+                                              '生成记录',
+                                            ),
+                                            !candidate && document.path.startsWith('chapters/')
+                                              ? h(
+                                                  React.Fragment,
+                                                  null,
+                                                  h(
+                                                    'button',
+                                                    {
+                                                      type: 'button',
+                                                      disabled: busy || dirty || !!conflict,
+                                                      onClick: () => manage('clearChapter'),
+                                                    },
+                                                    '清空正文',
+                                                  ),
+                                                  h(
+                                                    'button',
+                                                    {
+                                                      type: 'button',
+                                                      disabled: busy || dirty || !!conflict,
+                                                      'data-variant': 'danger',
+                                                      onClick: () => manage('deleteChapter'),
+                                                    },
+                                                    '删除本章',
+                                                  ),
+                                                )
+                                              : null,
+                                            h(
+                                              'button',
+                                              {
+                                                type: 'button',
+                                                disabled: busy || dirty || !!conflict,
+                                                onClick: () => manage('list'),
+                                              },
+                                              '回收与恢复',
+                                            ),
+                                          )
+                                        : null,
+                                    ),
+                                  ),
                                   renaming
                                     ? h(
                                         'form',

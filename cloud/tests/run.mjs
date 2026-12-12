@@ -1,5 +1,7 @@
 // Import node:test suites directly: one bounded process, no test-worker children.
 // node:test runs registered tests and sets the exit code without --test isolation.
+// Run the large UTF-8 round trip before other suites fill the shared 128 MiB heap.
+import './shell-encoding.test.mjs';
 import './gateway.test.mjs';
 import './title-editor.test.mjs';
 import './storage-snapshot.test.mjs';
@@ -46,7 +48,6 @@ import './writing-review.test.mjs';
 import './novel-role.test.mjs';
 import './prompt-templates.test.mjs';
 import './filesystem-contract.test.mjs';
-import './shell-encoding.test.mjs';
 import './production-wire.test.mjs';
 import './official-host-gateway.test.mjs';
 import './prompt-policy.test.mjs';

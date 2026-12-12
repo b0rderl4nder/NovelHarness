@@ -48,9 +48,24 @@ export function openIllustrationLightbox(src, caption, trigger) {
   const dialog = document.createElement('dialog');
   dialog.className = 'novel-illustration-lightbox';
   dialog.setAttribute('aria-label', caption || '插图大图');
+  const header = document.createElement('header');
+  const title = document.createElement('span');
+  title.textContent = caption || '章节插图';
+  title.title = title.textContent;
+  const status = document.createElement('small');
+  status.setAttribute('role', 'status');
+  status.textContent = '加载中…';
   const full = document.createElement('img');
+  full.alt = title.textContent;
+  full.decoding = 'async';
+  full.onload = () => {
+    status.textContent = full.naturalWidth + ' × ' + full.naturalHeight;
+  };
+  full.onerror = () => {
+    full.hidden = true;
+    status.textContent = '原图加载失败';
+  };
   full.src = src;
-  full.alt = caption;
   const close = document.createElement('button');
   close.type = 'button';
   close.textContent = '关闭大图';
@@ -66,7 +81,8 @@ export function openIllustrationLightbox(src, caption, trigger) {
     },
     { once: true },
   );
-  dialog.append(close, full);
+  header.append(title, status, close);
+  dialog.append(header, full);
   document.body.append(dialog);
   dialog.showModal();
   return dialog;
@@ -94,10 +110,12 @@ export function illustrationExtension(options) {
       const details = document.createElement('details');
       details.open = !this.hidden;
       const summary = document.createElement('summary');
-      summary.textContent = '▧ ' + caption;
+      summary.textContent = caption;
+      summary.title = caption;
       details.append(summary);
       const preview = document.createElement('button');
       preview.type = 'button';
+      preview.title = '放大插图';
       preview.className = 'novel-illustration-preview';
       preview.setAttribute('aria-label', '放大插图：' + caption);
       const image = document.createElement('img');
@@ -168,17 +186,32 @@ export function illustrationExtension(options) {
           controls.append(b);
         };
         button('图注', () => {
-          if (controls.querySelector('input')) return;
+          const currentInput = controls.querySelector('input');
+          if (currentInput) return currentInput.focus();
           const input = document.createElement('input');
           input.maxLength = 160;
           input.value = entry.caption;
           input.setAttribute('aria-label', '插图图注');
-          controls.append(input);
+          const form = document.createElement('div');
+          form.className = 'novel-illustration-caption';
           const save = document.createElement('button');
           save.type = 'button';
           save.textContent = '完成图注';
-          save.onclick = () => change(illustrationMarker(entry.path, input.value));
-          controls.append(save);
+          save.onclick = () => {
+            const marker = illustrationMarker(entry.path, input.value);
+            if (marker !== entry.marker) change(marker);
+            else actions.open = false;
+          };
+          input.onkeydown = (event) => {
+            if (event.isComposing) return;
+            if (event.key === 'Enter') save.click();
+            else if (event.key === 'Escape') {
+              actions.open = false;
+              edit.focus();
+            }
+          };
+          form.append(input, save);
+          controls.append(form);
           input.focus();
         });
         button('更换', () => {
@@ -190,6 +223,9 @@ export function illustrationExtension(options) {
         actions.className = 'novel-illustration-actions';
         const edit = document.createElement('summary');
         edit.textContent = '编辑插图';
+        actions.ontoggle = () => {
+          if (!actions.open) controls.querySelector('.novel-illustration-caption')?.remove();
+        };
         actions.append(edit, controls);
         figure.append(actions);
       }

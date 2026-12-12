@@ -6,6 +6,81 @@ export const ACCENTS = Object.freeze({
   violet: { label: '浅紫', light: '#7550a2', dark: '#c8b1e8' },
   amber: { label: '琥珀', light: '#876019', dark: '#dcc38b' },
 });
+// Only display preferences cross books. Drafts, documents and exports never
+// pass through this device-local setting.
+const readingKey = 'novel-studio-typesetting';
+const readingFields = [
+  ['font', '字体', { book: '宋体', ui: '黑体' }],
+  ['size', '字号', { auto: '默认', 16: '16 px', 18: '18 px', 20: '20 px', 22: '22 px' }],
+  ['spacing', '行距', { 1.65: '紧凑', 2: '标准', 2.3: '宽松' }],
+];
+function readingSettings() {
+  let saved;
+  try {
+    saved = JSON.parse(globalThis.localStorage.getItem(readingKey));
+  } catch {
+    /* Per-visit fallback. */
+  }
+  return Object.fromEntries(
+    readingFields.map(([id, , choices]) => {
+      const value = saved?.[id];
+      return [
+        id,
+        typeof value === 'string' && Object.hasOwn(choices, value)
+          ? value
+          : { font: 'book', size: 'auto', spacing: '2' }[id],
+      ];
+    }),
+  );
+}
+
+export function useTypesetting(React) {
+  const h = React.createElement;
+  const [settings, update] = React.useState(readingSettings);
+  React.useEffect(() => {
+    const sync = (event) => {
+      if (event.key === readingKey) update(readingSettings());
+    };
+    globalThis.addEventListener?.('storage', sync);
+    return () => globalThis.removeEventListener?.('storage', sync);
+  }, []);
+  return {
+    style: {
+      '--prose-size': settings.size === 'auto' ? undefined : settings.size + 'px',
+      '--prose-spacing': settings.spacing,
+      '--prose-font':
+        settings.font === 'ui' ? '"PingFang SC", "Microsoft YaHei", system-ui, sans-serif' : undefined,
+    },
+    controls: h(
+      'fieldset',
+      { className: 'novel-reading-style' },
+      h('legend', null, '正文排版'),
+      ...readingFields.map(([id, label, choices]) =>
+        h(
+          'label',
+          { key: id },
+          label,
+          h(
+            'select',
+            {
+              value: settings[id],
+              onChange: (event) => {
+                const next = { ...settings, [id]: event.target.value };
+                update(next);
+                try {
+                  globalThis.localStorage.setItem(readingKey, JSON.stringify(next));
+                } catch {
+                  /* Keep in memory. */
+                }
+              },
+            },
+            ...Object.entries(choices).map(([key, name]) => h('option', { key, value: key }, name)),
+          ),
+        ),
+      ),
+    ),
+  };
+}
 const key = 'novel-studio-accent';
 const pair = (light, dark) => ({ light, dark });
 export function studioTokens(accent = 'neutral') {
@@ -31,8 +106,8 @@ export function studioTokens(accent = 'neutral') {
     '--novel-control-border': pair('#677e9e', '#75859c'),
     '--novel-control-hover': pair('#e7effb', '#313d4f'),
     '--novel-control-disabled-bg': pair('#e1e5eb', '#23262d'),
-    '--novel-surface-shadow': pair('none', 'none'),
-    '--novel-blueprint-grid': pair('#152c5815', '#acc1e514'),
+    '--novel-surface-shadow': pair('0 5px 16px #29344709', '0 6px 20px #00000020'),
+    '--novel-blueprint-grid': pair('#152c580d', '#acc1e50c'),
     '--novel-blueprint-rail': pair('#141921', '#090a0d'),
     '--novel-blueprint-header': pair('#1b222e', '#101216'),
     '--novel-blueprint-yellow': pair('#ffe13b', '#e8c94d'),

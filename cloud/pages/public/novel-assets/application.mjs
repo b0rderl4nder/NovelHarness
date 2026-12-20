@@ -6,6 +6,7 @@ import { bindVisibleViewport } from './visual-viewport.mjs';
 import { resetBookConversation } from './conversation-reset.mjs';
 import { createTitleEditor, renameConversation, renameBook } from './title-editor.mjs';
 import { icon } from './ui-icons.mjs';
+import { createReview } from './writing-settings.mjs';
 import { createAssistantSplitter } from './assistant-splitter.mjs';
 import {
   bookActivities,
@@ -22,6 +23,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
   ctx.effect(() => () => owner.abort(), 'novel: book navigation lifetime');
   const anonymous = globalThis.document?.body?.dataset.novelAuth === 'anonymous';
   const TitleEditor = createTitleEditor(React);
+  const Review = createReview(React, ctx);
   const AssistantSplitter = createAssistantSplitter(React);
   ctx.effect(() => bindVisibleViewport(), 'novel: original browser visual viewport');
   let modelLauncher;
@@ -370,14 +372,18 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                   'data-pending-interaction': needsAnswer ? 'true' : 'false',
                   hidden: !state.assistant && !state.authorInput && !needsAnswer,
                 },
+                ...(globalThis.document?.body?.dataset?.novelEngine === 'n' && state.assistant
+                  ? [h(Review, { id: session.id, key: session.id })]
+                  : []),
                 h('div', {
+                  key: 'composer',
                   className: 'novel-author-input',
                   ref: bindSessionComposerHost,
                   'data-session-id': session.id,
                 }),
                 h(
                   'details',
-                  { className: 'novel-author-shortcuts', open: !state.compact },
+                  { key: 'shortcuts', className: 'novel-author-shortcuts', open: !state.compact },
                   h('summary', null, '写作操作'),
                   h('div', { className: 'novel-author-actions', ref: setActionHost }),
                 ),
@@ -605,6 +611,13 @@ export function installApplication(ctx, React, { createPortal } = {}) {
   );
   function Library() {
     const ref = React.useRef(null);
+    const [layout, change] = React.useState(() => {
+      try {
+        return localStorage.getItem('novel-shelf') === 'tiles' ? 'tiles' : 'rows';
+      } catch {
+        return 'rows';
+      }
+    });
     React.useEffect(
       () =>
         mountLibrary(ref.current, {
@@ -645,11 +658,28 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     );
     return h(
       'main',
-      { className: 'novel-application novel-library', ref, 'aria-label': '小说库' },
+      { className: 'novel-application novel-library', ref, 'aria-label': '小说库', 'data-shelf': layout },
       h(
         'header',
         { className: 'novel-app-heading' },
         h('h1', { id: 'library-title' }, '我的小说'),
+        h(
+          'button',
+          {
+            className: 'novel-layout-switch',
+            type: 'button',
+            title: layout === 'rows' ? '切换到卡片' : '切换到列表',
+            'aria-label': layout === 'rows' ? '切换到卡片' : '切换到列表',
+            onClick: () => {
+              const key = layout === 'rows' ? 'tiles' : 'rows';
+              change(key);
+              try {
+                localStorage.setItem('novel-shelf', key);
+              } catch {}
+            },
+          },
+          icon(React, layout === 'rows' ? 'grid' : 'list'),
+        ),
         h(
           'button',
           { id: 'new-book', type: 'button', 'aria-controls': 'create-guide', 'aria-expanded': false },

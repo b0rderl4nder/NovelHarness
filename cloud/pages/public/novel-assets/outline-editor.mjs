@@ -220,8 +220,9 @@ export function createOutlineEditor(React) {
           }),
       onManage && !focusPath
         ? h(
-            'div',
-            { className: 'novel-content-tools', 'aria-label': '大纲管理' },
+            'details',
+            { className: 'novel-outline-manage', 'aria-label': '大纲管理' },
+            h('summary', null, '清理与恢复'),
             h(
               'button',
               {
@@ -407,7 +408,7 @@ export function createOutlineEditor(React) {
                           },
                           paths.length > 1 ? '正文为分片' : paths.length ? '打开正文' : '起草本章',
                         ),
-                    focusPath
+                    focusPath || !editable
                       ? null
                       : h(
                           'button',

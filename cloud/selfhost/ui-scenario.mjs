@@ -17,6 +17,12 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   const overflow = async () =>
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
   const search = page.getByRole('searchbox', { name: '搜索小说', exact: true });
+  const library = page.locator('.novel-library');
+  await expect(library).toHaveAttribute('data-shelf', 'rows');
+  await page.getByRole('button', { name: '切换到卡片' }).click();
+  await expect(library).toHaveAttribute('data-shelf', 'tiles');
+  await page.getByRole('button', { name: '切换到列表' }).click();
+  await expect(library).toHaveAttribute('data-shelf', 'rows');
   // Fresh profiles open in night mode even when the OS requests light.
   await expect.poll(palette).toBe('#111316');
   await search.fill('雨港');

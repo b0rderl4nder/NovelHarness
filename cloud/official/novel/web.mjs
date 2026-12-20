@@ -311,6 +311,32 @@ export async function startNovelWeb(
       return url.pathname === '/'
         ? new Response(null, { status: 302, headers: { location: '/login', 'cache-control': 'no-store' } })
         : json({ error: '请先登录。' }, 401);
+    if (url.pathname === '/api/writing-engine' || url.pathname === '/api/writing-engine/review.mjs') {
+      if (!app.engine) return json({ managed: false }, 404);
+      if (url.pathname.endsWith('.mjs')) {
+        if (request.method !== 'GET' || !app.engine.classifySource) return json({}, 404);
+        return new Response(app.engine.classifySource, {
+          headers: {
+            'content-type': 'text/javascript; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      }
+      if (request.method === 'GET') return json(app.engine.status());
+      if (request.method !== 'PUT') return json({}, 405);
+      if (
+        !request.headers.get('content-type')?.startsWith('application/json') ||
+        request.headers.get('x-novel-settings') !== 'writing-engine'
+      )
+        return json({}, 415);
+      try {
+        const { next, expected } = JSON.parse((await boundedBody(request, 512)).toString('utf8'));
+        return json(await app.engine.schedule(next, expected));
+      } catch (error) {
+        return json({ error: '未更改插件，请重新打开设置检查可用状态。' }, error.status ?? 409);
+      }
+    }
     const importId = /^\/api\/novels\/(b-[a-f0-9]{32})\/import$/.exec(url.pathname)?.[1];
     if (importId) {
       if (request.method !== 'POST') return json({ error: '导入需要 POST 请求。' }, 405);
@@ -707,6 +733,8 @@ export async function startNovelWeb(
     if (staging || production || anonymous || shared)
       html = html.replace('</head>', '<script src="/__host-assets/crypto-boot.js"></script></head>');
     if (staging) html = html.replace('<body', '<body data-novel-environment="lan-staging"');
+    if (app.engine)
+      html = html.replace('<body', '<body data-novel-engine="' + app.engine.status().active + '"');
     if (anonymous) html = html.replace('<body', '<body data-novel-auth="anonymous"');
     if (anonymous || shared)
       html = html.replace('<body', '<body data-novel-mode="' + (shared ? 'shared' : 'isolated') + '"');

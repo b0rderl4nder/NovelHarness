@@ -9,6 +9,7 @@ import { initializeNovelStorage } from './storage.mjs';
 import { installNovelClientBase } from './client-base.mjs';
 import { configureNovelProfile, NOVEL_PROFILE } from './profile.mjs';
 import { installStagingManagementGuard } from './staging-management.mjs';
+import { prepareEngine } from './writing-engine.mjs';
 import { installPreStepCompatibility } from '../../scripts/prepare-pre-step-compat.mjs';
 
 export async function startOfficialNovel({
@@ -120,6 +121,12 @@ export async function startOfficialNovel({
   }
   for (const folder of [home, join(home, 'user'), join(home, 'documents')])
     await mkdir(folder, { recursive: true });
+  // Prepared multi-tenant installations share a read-only DSH tree. A visitor
+  // must never change that tree or select an engine for another visitor.
+  const engine =
+    !installationPrepared && (production || staging || fixtureEndpoint) && !requestedMode
+      ? await prepareEngine(home)
+      : null;
   const core = await import(pathToFileURL(join(modules, 'dsh-purge/lib/core.js')));
   const targets = Object.values(core.targetFiles(process.env.DSH_BASE)).flat().filter(Boolean);
   for (const path of targets) {
@@ -139,7 +146,7 @@ export async function startOfficialNovel({
     profile,
     bundle,
     mode: purgeMode,
-  } = await configureNovelProfile({ home, modules, requestedMode, dataRoot });
+  } = await configureNovelProfile({ home, modules, requestedMode: engine?.mode ?? requestedMode, dataRoot });
   let patches = [];
   if (purgeMode !== 'removed' && !installationPrepared) {
     const backup = await core.backupAll(process.env.DSH_BASE);
@@ -228,7 +235,7 @@ export async function startOfficialNovel({
       '    defaultDirectory: /workspace',
       '- id: sandbox-policy',
       '  config:',
-      '    mode: danger-full-access',
+      purgeMode === 'removed' ? '    mode: workspace-write' : '    mode: danger-full-access',
       '    workspaceRoot: /workspace',
       '- id: session-controller',
       '  config:',
@@ -249,7 +256,10 @@ export async function startOfficialNovel({
   const { runProfile } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh/lib/profile-boot.js')));
   // Import third-party plugin code only AFTER private env setup and management
   // guards; early static imports would cache its unguarded management modules.
-  const { installAuthoringBoundary } = await import('./purge-authoring.mjs');
+  const configureHost =
+    purgeMode === 'removed'
+      ? (ctx) => engine?.install(ctx)
+      : (await import('./purge-authoring.mjs')).installAuthoringBoundary;
   const log = console.log;
   console.log = (...args) => {
     if (!String(args[0]).startsWith('dsh web:')) log(...args);
@@ -259,12 +269,14 @@ export async function startOfficialNovel({
       environment: loadLayeredEnv('dsh'),
       profile: NOVEL_PROFILE,
       patchFiles: [],
-      configureHost: installAuthoringBoundary,
+      configureHost,
       args: ['--host', '127.0.0.1', '--port', '0', '--no-open'],
     });
     if (staging || production || anonymous || shared) process.env.NOVEL_STAGE_MANAGEMENT_LOCK = 'locked';
+    await engine?.ready(purgeMode);
     return {
       ...app,
+      engine,
       storage,
       patches,
       profile,

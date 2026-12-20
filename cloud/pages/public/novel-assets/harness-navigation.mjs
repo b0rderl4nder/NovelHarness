@@ -1,6 +1,8 @@
 // Settings own their renderer/store. Use the native shell's section callback;
 // do not rehost model forms, inspect the DOM or submit model requests.
 import { createComfySettingsPanel } from './comfy-settings.mjs';
+import { createEnginePanel } from './writing-settings.mjs';
+import { icon as glyph } from './ui-icons.mjs';
 
 const illustrationSection = 'novel-illustrations';
 
@@ -16,6 +18,7 @@ export function installNavigation(
 ) {
   const h = React.createElement;
   const IllustrationSettings = createComfySettingsPanel(React);
+  const managed = !!globalThis.document?.body?.dataset?.novelEngine;
   const icon = (kind) =>
     h(
       'svg',
@@ -59,22 +62,24 @@ export function installNavigation(
         icon('book'),
         wide ? h('span', null, '小说库') : null,
       ),
-      globalThis.document?.body?.dataset.novelAuth === 'anonymous' ? null : h(
-        'a',
-        {
-          href: '/account/',
-          title: '账号与 PIN',
-          'aria-label': '账号与 PIN',
-          onClick: navigation
-            ? (event) => {
-                event.preventDefault();
-                navigation.account();
-              }
-            : undefined,
-        },
-        icon('models'),
-        wide ? h('span', null, '账号') : null,
-      ),
+      globalThis.document?.body?.dataset.novelAuth === 'anonymous'
+        ? null
+        : h(
+            'a',
+            {
+              href: '/account/',
+              title: '账号与 PIN',
+              'aria-label': '账号与 PIN',
+              onClick: navigation
+                ? (event) => {
+                    event.preventDefault();
+                    navigation.account();
+                  }
+                : undefined,
+            },
+            icon('models'),
+            wide ? h('span', null, '账号') : null,
+          ),
     );
   }
   function SettingsLauncher({ wide, settingsOpen, openSettings, openSettingsSection, settingsShortcut }) {
@@ -86,7 +91,14 @@ export function installNavigation(
     React.useEffect(() => {
       if (initial.current) return;
       const requested = new URL(url).searchParams.get('settings');
-      const section = requested === 'illustrations' ? illustrationSection : requested === 'models' ? 'models' : null;
+      const section =
+        requested === 'plugins' && managed
+          ? 'novel-engine'
+          : requested === 'illustrations'
+            ? illustrationSection
+            : requested === 'models'
+              ? 'models'
+              : null;
       if (!section) return;
       initial.current = 'pending';
       const activate = () => {
@@ -126,6 +138,29 @@ export function installNavigation(
         icon('models'),
         wide ? h('span', null, '模型') : null,
       ),
+      ...(managed
+        ? [
+            ['novel-engine', '写作插件', 'plug', '插件'],
+            [illustrationSection, '插图生成设置', 'picture', '生图'],
+          ].map(([id, title, shape, label]) =>
+            h(
+              'button',
+              {
+                key: id,
+                type: 'button',
+                title,
+                'aria-label': title,
+                'aria-haspopup': 'dialog',
+                onClick: () => {
+                  initial.current = true;
+                  openSettingsSection(id);
+                },
+              },
+              glyph(React, shape),
+              wide ? h('span', null, label) : null,
+            ),
+          )
+        : []),
       h(
         'button',
         {
@@ -140,7 +175,7 @@ export function installNavigation(
           'aria-expanded': settingsOpen,
           'aria-keyshortcuts': settingsShortcut?.aria,
         },
-        h('span', { 'aria-hidden': true }, '⚙'),
+        glyph(React, 'settings'),
         wide ? h('span', null, '设置') : null,
       ),
     );
@@ -149,8 +184,18 @@ export function installNavigation(
     ctx.slots.register({ name: 'settings.launcher' }, SettingsLauncher),
   );
   ctx.slots.inject('settings.section', () =>
-    ctx.slots.register({ name: 'settings.section', id: illustrationSection, label: () => '插图生成', order: 5 }, IllustrationSettings),
+    ctx.slots.register(
+      { name: 'settings.section', id: illustrationSection, label: () => '插图生成', order: 5 },
+      IllustrationSettings,
+    ),
   );
+  if (managed)
+    ctx.slots.inject('settings.section', () =>
+      ctx.slots.register(
+        { name: 'settings.section', id: 'novel-engine', label: () => '写作插件', order: 4 },
+        createEnginePanel(React),
+      ),
+    );
   if (!navigation)
     ctx.slots.inject('sidebar.footer.action', () =>
       ctx.slots.register({ name: 'sidebar.footer.action', id: 'novel-navigation', order: -10 }, LibraryLink),

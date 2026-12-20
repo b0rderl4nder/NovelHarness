@@ -2183,3 +2183,80 @@ html[data-novel-visible-viewport] .novel-illustration-gallery {
     padding-inline: 10px;
   }
 }
+
+/* Keep planning and reference work on the same page as the manuscript.
+   Destructive planning operations live in the management disclosure. */
+.novel-manuscript .novel-ms-body :is(.novel-reference-editor, .novel-outline-editor, .novel-rules-editor) {
+  --control-line: color-mix(in srgb, var(--ms-border) 68%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.novel-manuscript
+  .novel-ms-body
+  :is(.novel-reference-editor, .novel-outline-editor, .novel-rules-editor)
+  :is(input:not([type='checkbox']), textarea, select, button, summary) {
+  border-radius: 11px;
+  border-color: var(--control-line);
+  line-height: 1.55;
+}
+.novel-manuscript
+  .novel-ms-body
+  :is(.novel-outline-chapter, .novel-canon-card, .novel-rules-section, .novel-history) {
+  border-radius: 16px;
+  border-color: var(--control-line, var(--ms-border));
+  box-shadow: none;
+}
+.novel-manuscript .novel-ms-body .novel-outline-chapter > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.novel-manuscript .novel-ms-body .novel-outline-chapter > header h3 {
+  flex: 1 1 220px;
+  font-size: 17px;
+  margin: 0;
+}
+.novel-manuscript .novel-ms-body .novel-outline-chapter > header .novel-reference-tools {
+  gap: 6px;
+  margin: 0;
+}
+.novel-manuscript .novel-ms-body .novel-outline-manage {
+  margin-block: 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+.novel-manuscript .novel-ms-body .novel-outline-manage button {
+  margin: 8px 6px 0 0;
+  min-height: 42px;
+}
+.novel-manuscript .novel-ms-body .novel-outline-manage button:not(:last-of-type):enabled {
+  color: var(--dsw-alias-state-error-primary);
+}
+.novel-ms-body .novel-rules-section:not([open]) {
+  padding: 0;
+  overflow: hidden;
+}
+.novel-ms-body .novel-rules-section[open] > summary {
+  color: var(--ms-accent);
+  background: var(--dsw-alias-interactive-bg-active);
+}
+.novel-gallery-panel :is(button, .novel-gallery-frame, .novel-gallery-card) {
+  border-radius: 14px;
+}
+.novel-gallery-panel .novel-gallery-card .novel-gallery-thumb {
+  box-shadow: none;
+}
+.novel-gallery-panel .novel-gallery-content {
+  background: var(--dsw-alias-bg-base);
+}
+.novel-gallery-panel nav button {
+  border-radius: 999px;
+}
+@container novel-ms-body (max-width:460px) {
+  .novel-ms-body .novel-outline-chapter {
+    padding: 14px;
+  }
+  .novel-ms-body .novel-outline-chapter > header .novel-reference-tools > button {
+    padding-inline: 9px;
+  }
+}

@@ -19,12 +19,18 @@ sealed class Workbench : Form {
     readonly TaskCompletionSource<string> startup=new TaskCompletionSource<string>();
     TaskCompletionSource<string> stopping;
     string origin,proof;
+    readonly string portFile = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\host.port"));
+    readonly bool attached;
+    readonly Button reconnect = new Button { Dock=DockStyle.Bottom, Height=48, Text="重新连接", Visible=false, FlatStyle=FlatStyle.Flat };
     bool closing,finished;
     readonly NotifyIcon tray=new NotifyIcon();
     readonly EventWaitHandle signal;
     RegisteredWaitHandle listener;
     public Workbench(EventWaitHandle instanceSignal){
         signal=instanceSignal;
+        attached=File.Exists(portFile);
+        reconnect.Click+=async (s,e)=>await Connect();
+        Controls.Add(reconnect);
         Text="NovelHarness"; Width=1260;Height=840; MinimumSize=new Size(780,540);
         StartPosition=FormStartPosition.CenterScreen;
         BackColor=Color.FromArgb(17,19,22); ForeColor=Color.WhiteSmoke;
@@ -35,7 +41,7 @@ sealed class Workbench : Form {
         tray.Icon=Icon;tray.Text=Text;
         var menu=new ContextMenuStrip();
         menu.Items.Add("打开工作台",null,(s,e)=>Restore());
-        menu.Items.Add("退出并停止服务",null,(s,e)=>Close());
+        menu.Items.Add(attached?"关闭桌面窗口":"退出并停止服务",null,(s,e)=>Close());
         tray.ContextMenuStrip=menu;
         tray.DoubleClick+=(s,e)=>Restore();
         FormClosed+=(s,e)=>{listener.Unregister(null);tray.Dispose();view.Dispose();engine.Dispose();};
@@ -43,6 +49,20 @@ sealed class Workbench : Form {
     void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
     async void Start(object s,EventArgs args){
         listener=ThreadPool.RegisterWaitForSingleObject(signal,(x,t)=>BeginInvoke(new Action(Restore)),null,-1,false);
+        if(attached){
+            try{
+                int port;
+                if(!Int32.TryParse(File.ReadAllText(portFile).Trim(),out port)||port<1024||port>65535)
+                    throw new InvalidDataException();
+                origin="http://127.0.0.1:"+port;
+                var env=await CoreWebView2Environment.CreateAsync(null,Path.GetFullPath(Path.Combine(folder,@"..\webview-host-"+port)));
+                if(IsDisposed)return;
+                await view.EnsureCoreWebView2Async(env);
+                ConfigureView();
+                await Connect();
+            }catch(Exception){if(!IsDisposed)status.Text="无法打开桌面窗口，请检查 host.port 与 WebView2 运行时。";}
+            return;
+        }
         try {
             var bytes=new byte[32];
             using(var rng=RandomNumberGenerator.Create())rng.GetBytes(bytes);
@@ -70,6 +90,33 @@ sealed class Workbench : Form {
             origin=await startup.Task;
             if(origin==null||!origin.StartsWith("http://127.0.0.1:"))throw new Exception();
             await view.EnsureCoreWebView2Async(await browser);
+            ConfigureView();
+            NavigateHome();
+        }catch(Exception ex){status.Text="无法启动工作台，请检查数据目录是否被占用，以及 Microsoft Edge WebView2 是否已安装。\n"+ex.GetType().Name;}
+    }
+    void NavigateHome(){view.CoreWebView2.Navigate(origin+"/");}
+    async Task Connect(){
+        reconnect.Hide();
+        status.Text="正在连接本机书库…";
+        try{
+            var request=WebRequest.CreateHttp(origin+"/api/health");
+            request.AllowAutoRedirect=false;
+            request.Proxy=null;
+            request.Timeout=5000;
+            using(var timer=new CancellationTokenSource(5000))
+            using(timer.Token.Register(request.Abort))
+            using(var response=(HttpWebResponse)await request.GetResponseAsync()){
+                if(response.StatusCode!=HttpStatusCode.OK||response.Headers["x-novel-host-runtime"]!="official-v1")
+                    throw new InvalidDataException();
+            }
+            if(!IsDisposed)NavigateHome();
+        }catch(Exception){
+            if(IsDisposed)return;
+            status.Text="未连接到本机正式站，原书库未更改。\n请确认服务已启动后重试。";
+            reconnect.Show();
+        }
+    }
+    void ConfigureView(){
             var web=view.CoreWebView2;
             web.Settings.AreDevToolsEnabled=false;
             web.Settings.IsWebMessageEnabled=false;
@@ -80,17 +127,24 @@ sealed class Workbench : Form {
             web.NavigationStarting+=(p,e)=>{if(!e.Uri.StartsWith(origin+"/",StringComparison.Ordinal))e.Cancel=true;};
             web.NewWindowRequested+=(p,e)=>{e.Handled=true;};
             web.PermissionRequested+=(p,e)=>{if(e.PermissionKind!=CoreWebView2PermissionKind.ClipboardRead)e.State=CoreWebView2PermissionState.Deny;};
-            web.AddWebResourceRequestedFilter(origin+"/_account/setup",CoreWebView2WebResourceContext.All);
-            web.WebResourceRequested+=(p,e)=>{
-                if(e.Request.Uri==origin+"/_account/setup"&&e.Request.Method=="POST")e.Request.Headers.SetHeader("X-NH-Desktop",proof);
+            if(!attached){
+                web.AddWebResourceRequestedFilter(origin+"/_account/setup",CoreWebView2WebResourceContext.All);
+                web.WebResourceRequested+=(p,e)=>{
+                    if(e.Request.Uri==origin+"/_account/setup"&&e.Request.Method=="POST")e.Request.Headers.SetHeader("X-NH-Desktop",proof);
+                };
+            }
+            web.NavigationCompleted+=(p,e)=>{
+                if(e.IsSuccess){
+                    reconnect.Hide();status.Hide();view.Show();view.Focus();
+                }else if(e.WebErrorStatus!=CoreWebView2WebErrorStatus.OperationCanceled){
+                    view.Hide();status.Show();status.Text="页面暂不可用，请检查工作台服务。";
+                    reconnect.Visible=attached;
+                }
             };
-            web.NavigationCompleted+=(p,e)=>{if(e.IsSuccess){status.Hide();view.Show();view.Focus();}else{status.Text="页面暂不可用，请重启工作台。";}};
-            web.Navigate(origin+"/");
             tray.Visible=true;
-        }catch(Exception ex){status.Text="无法启动工作台，请检查数据目录是否被占用，以及 Microsoft Edge WebView2 是否已安装。\n"+ex.GetType().Name;}
     }
     async void Shutdown(object sender, FormClosingEventArgs e){
-        if(finished)return;
+        if(attached||finished)return;
         try{if(engine.HasExited)return;}catch(InvalidOperationException){return;}
         e.Cancel=true;if(closing)return;closing=true;
         stopping=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);

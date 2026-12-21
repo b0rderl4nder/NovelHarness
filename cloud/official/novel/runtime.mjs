@@ -11,6 +11,7 @@ import { configureNovelProfile, NOVEL_PROFILE } from './profile.mjs';
 import { installStagingManagementGuard } from './staging-management.mjs';
 import { prepareEngine } from './writing-engine.mjs';
 import { installPreStepCompatibility } from '../../scripts/prepare-pre-step-compat.mjs';
+import { checkDesktopEnvironment, hostEnvironment } from './workbench-environment.mjs';
 
 export async function startOfficialNovel({
   sqlite,
@@ -33,11 +34,8 @@ export async function startOfficialNovel({
   // sibling layout. Never accept a path from a request or a visitor profile.
   const desktop =
     production && JSON.parse(await readFile('production-runtime.json', 'utf8')).layout === 'desktop-v1';
-  if (desktop) {
-    dataRoot = resolve('../data');
-    for (const path of [resolve('.'), dataRoot, join(dataRoot, 'home'), resolve('../plugins')])
-      assert.equal(await realpath(path), path, 'Private desktop paths must be physical directories.');
-  }
+  const checked = desktop ? await checkDesktopEnvironment(process.cwd()) : undefined;
+  if (desktop) dataRoot = resolve(checked.env.DSH_HOME, '..');
   let sharedAudience;
   assert(
     requestedMode === undefined || ['enabled', 'disabled', 'removed'].includes(requestedMode),
@@ -112,11 +110,7 @@ export async function startOfficialNovel({
     if (/(KEY|TOKEN|SECRET|PASSWORD|PIN|DEEPSEEK|^DSH_|PROXY|NODE_OPTIONS)/i.test(key))
       delete process.env[key];
   Object.assign(process.env, {
-    DSH_HOME: home,
-    DSH_BASE: join(modules, '@deepseek-ai'),
-    DSH_SURFACE: 'web',
-    DSH_PROFILE: NOVEL_PROFILE,
-    DSH_TELEMETRY_DISABLED: '1',
+    ...(checked?.env ?? hostEnvironment(home, modules)),
     USERPROFILE: join(home, 'user'),
     HOME: join(home, 'user'),
     APPDATA: join(home, 'user/AppData/Roaming'),
@@ -294,8 +288,14 @@ export async function startOfficialNovel({
     });
     if (staging || production || anonymous || shared) process.env.NOVEL_STAGE_MANAGEMENT_LOCK = 'locked';
     await engine?.ready(purgeMode);
+    if (checked) {
+      for (const [key, value] of Object.entries(checked.env)) {
+        assert(process.env[key] === value, '工作台环境发生变化，请检查 ' + key);
+      }
+    }
     return {
       ...app,
+      environmentId: checked?.environmentId,
       engine,
       storage,
       patches,

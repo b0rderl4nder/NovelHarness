@@ -1,16 +1,15 @@
 import { icon } from './ui-icons.mjs';
 
 const topics = [
-  ['剧情走向', '追到这儿，你最盼着接下来发生什么？哪段前文让你有这种期待？'],
-  ['人物选择', '你现在最牵挂谁？如果接下来要做一个艰难的选择，你希望这个人怎么选？'],
-  ['细节伏笔', '有没有哪个看似不起眼的细节你一直记着？你想看它怎样再出现？'],
-  ['聊聊设定', '书里哪个设定最吸引你？你还想通过什么具体场面了解它？'],
+  ['outline', '剧情走向', '追到这儿，你最盼着接下来发生什么？哪段前文让你有这种期待？'],
+  ['user', '人物选择', '你现在最牵挂谁？如果接下来要做一个艰难的选择，你希望这个人怎么选？'],
+  ['search', '细节伏笔', '有没有哪个看似不起眼的细节你一直记着？你想看它怎样再出现？'],
+  ['book', '聊聊设定', '书里哪个设定最吸引你？你还想通过什么具体场面了解它？'],
 ];
 export function createReaderPanel(React) {
   const h = React.createElement;
-  return function ReaderPanel({ book, path, hash, title, dirty, open, dismiss }) {
-    const dialog = React.useRef(null),
-      feed = React.useRef(null),
+  return function ReaderPanel({ book, path, hash, title, dirty, open }) {
+    const feed = React.useRef(null),
       request = React.useRef(null),
       follow = React.useRef(true);
     const [rows, setRows] = React.useState([]),
@@ -19,7 +18,6 @@ export function createReaderPanel(React) {
       [pending, setPending] = React.useState(''),
       [scope, setScope] = React.useState(null),
       [error, fail] = React.useState('');
-    const id = React.useId();
     const busy = !!pending;
     function stop() {
       const active = request.current;
@@ -34,14 +32,8 @@ export function createReaderPanel(React) {
       stop();
       setRows([]);
       setScope(null);
-      setDraft('');
       fail('');
     }
-    React.useEffect(() => {
-      const box = dialog.current;
-      if (open && !box.open) box.showModal();
-      else if (!open && box.open) box.close();
-    }, [open]);
     React.useEffect(
       () => () => {
         request.current?.abort();
@@ -50,7 +42,8 @@ export function createReaderPanel(React) {
       [],
     );
     React.useEffect(() => {
-      if (follow.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+      if (open && (pending || rows.length || error) && follow.current && feed.current)
+        feed.current.scrollTop = feed.current.scrollHeight;
     }, [open, pending, rows, reply, error]);
     async function ask(value) {
       const question = value.trim();
@@ -118,7 +111,7 @@ export function createReaderPanel(React) {
     const topicButtons = h(
       'div',
       { className: 'nh-reader-topics' },
-      ...topics.map(([label, q]) =>
+      ...topics.map(([glyph, label, q]) =>
         h(
           'button',
           {
@@ -127,42 +120,30 @@ export function createReaderPanel(React) {
             disabled: dirty || busy || !path || !!draft.trim(),
             onClick: () => ask(q),
           },
+          icon(React, glyph),
           label,
         ),
       ),
     );
     return h(
-      'dialog',
-      {
-        ref: dialog,
-        className: 'nh-reader',
-        'aria-labelledby': id,
-        onClose: () => {
-          stop();
-          dismiss();
-        },
-        onClick: (e) => {
-          if (e.target === dialog.current) dialog.current.close();
-        },
-      },
+      'section',
+      { className: 'nh-reader', 'aria-label': '书友共讨' },
       h(
         'div',
         { className: 'nh-reader-inner' },
         h(
           'header',
           null,
-          h(
-            'div',
-            null,
-            h('strong', { id }, icon(React, 'chat'), '书友共讨'),
-            h('small', { title }, title ? '读至 · ' + title : '还没有打开正文'),
-          ),
-          rows.length ? h('button', { type: 'button', onClick: clear, disabled: busy }, '清空讨论') : null,
-          h(
-            'button',
-            { type: 'button', 'aria-label': '关闭书友共讨', onClick: () => dialog.current.close() },
-            icon(React, 'close'),
-          ),
+          icon(React, 'book'),
+          h('small', { title }, '读至 · ' + title),
+          rows.length
+            ? h(
+                'button',
+                { type: 'button', disabled: busy, onClick: clear },
+                icon(React, 'trash'),
+                '清空讨论',
+              )
+            : null,
         ),
         h(
           'div',
@@ -178,9 +159,9 @@ export function createReaderPanel(React) {
             ? h(
                 'div',
                 { className: 'nh-reader-intro' },
-                h('span', null, icon(React, 'book'), '忠实追更书友'),
+                icon(React, 'chat'),
                 h('h2', null, '读到这儿，想聊点什么？'),
-                h('p', null, '挑个话题，听听一路追更的书友在期待什么。也可以直接说说你的想法。'),
+                h('p', null, '听听一路追更的书友在期待什么。'),
                 topicButtons,
               )
             : null,
@@ -217,8 +198,8 @@ export function createReaderPanel(React) {
                   scope.characters.toLocaleString() +
                   ' 字符' +
                   (scope.partial ? ' · 含节选' : '') +
-                  ' · 只读'
-              : '只读截至本章的已保存正文 · 不看后续大纲',
+                  ' · 切章或刷新清空讨论'
+              : '只读到本章 · 切章或刷新清空讨论',
           ),
           h(
             'form',
@@ -234,9 +215,7 @@ export function createReaderPanel(React) {
               maxLength: 2000,
               value: draft,
               onChange: (e) => setDraft(e.target.value),
-              placeholder: rows.length
-                ? '接着聊，或提出你的想法…'
-                : '如果下一章只能揭开一个秘密，你最想知道哪个？',
+              placeholder: rows.length ? '接着聊，或提出你的想法…' : '说说你的想法，或问问书友…',
               disabled: busy || dirty || !path,
               onKeyDown: (e) => {
                 if (
@@ -254,7 +233,6 @@ export function createReaderPanel(React) {
               ? h('button', { type: 'button', onClick: stop }, '停止')
               : h('button', { type: 'submit', disabled: !draft.trim() || dirty || !path }, '发送'),
           ),
-          h('small', null, '仅保留在本页 · 切章或刷新清空'),
         ),
       ),
     );

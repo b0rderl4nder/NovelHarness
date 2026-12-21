@@ -38,7 +38,6 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     composerHost: null,
     composerSessionId: null,
     authorInput: false,
-    compact: globalThis.matchMedia?.('(max-width: 600px)').matches ?? false,
   };
   const listeners = new Set();
   const publish = (patch) => {
@@ -184,13 +183,6 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     return () => listeners.delete(fn);
   };
   const snapshot = () => view;
-  ctx.effect(() => {
-    const media = globalThis.matchMedia?.('(max-width: 600px)');
-    if (!media) return;
-    const update = () => publish({ compact: media.matches });
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, 'novel: responsive author shortcuts');
   const bindComposerHost = (composerHost, composerSessionId) => {
     if (view.composerHost !== composerHost || view.composerSessionId !== composerSessionId)
       publish({ composerHost, composerSessionId });
@@ -209,6 +201,8 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     const state = React.useSyncExternalStore(subscribe, snapshot);
     const panes = React.useRef(null);
     const assistantId = React.useId();
+    const [readerHost, setReaderHost] = React.useState(null);
+    const [readerSession, setReaderSession] = React.useState(null);
     const [actionHost, setActionHost] = React.useState(null);
     const [headingHost, setHeadingHost] = React.useState(null);
     const [resetting, setResetting] = React.useState(false);
@@ -224,11 +218,18 @@ export function installApplication(ctx, React, { createPortal } = {}) {
       ctx.uiSession.sessionStatus.getSnapshot,
     );
     const needsAnswer = !!statuses.get(session?.id)?.pendingInteraction;
+    const bookId = /^\/workspace\/novels\/(b-[a-f0-9]{32})$/.exec(session?.cwd ?? '')?.[1];
+    const readerMode = !!bookId && state.assistant && !needsAnswer && readerSession === session.id;
+    React.useEffect(() => {
+      setReaderSession(null);
+    }, [session?.id]);
+    React.useEffect(() => {
+      if (needsAnswer || !state.assistant) setReaderSession(null);
+    }, [needsAnswer, state.assistant]);
     const bindSessionComposerHost = React.useCallback(
       (node) => bindComposerHost(node, session?.id),
       [session?.id],
     );
-    const bookId = /^\/workspace\/novels\/(b-[a-f0-9]{32})$/.exec(session?.cwd ?? '')?.[1];
     React.useEffect(() => {
       // Retire a previously persisted manuscript drawer, without deleting its
       // record, touching files or closing an unrelated native file inspector.
@@ -259,42 +260,6 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         bookId
           ? h('div', { className: 'novel-desk-heading-host', ref: setHeadingHost })
           : h('span', { className: 'novel-desk-label' }, '未关联作品'),
-        bookId && state.assistant
-          ? h(
-              'button',
-              {
-                type: 'button',
-                disabled: resetting,
-                title: '只重开当前聊天；正文、大纲、记忆、设定和草稿仍保留。彻底换故事请在书库选择重新开始。',
-                onClick: async () => {
-                  const running = !!session.running || !!statuses.get(session.id)?.pendingInteraction;
-                  if (
-                    !globalThis.confirm(
-                      running
-                        ? '停止当前生成并重开聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。要换掉旧故事，请在书库选择“重新开始”。'
-                        : '重开当前聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。要换掉旧故事，请在书库选择“重新开始”。',
-                    )
-                  )
-                    return;
-                  setResetting(true);
-                  setResetError('');
-                  const revision = ++navigationRevision;
-                  try {
-                    await resetBookConversation(ctx, session, {
-                      stopActivity: running,
-                      isCurrent: () => revision === navigationRevision,
-                    });
-                    navigation.dialogue();
-                  } catch (error) {
-                    if (error.name !== 'AbortError') setResetError(error.message);
-                  } finally {
-                    setResetting(false);
-                  }
-                },
-              },
-              resetting ? '正在清空…' : '清空聊天',
-            )
-          : null,
         h(
           'button',
           {
@@ -327,6 +292,8 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                 navigation: state.request,
                 onDialogue: navigation.dialogue,
                 actionHost,
+                readerMode,
+                readerHost,
                 headingHost,
               }),
             )
@@ -344,13 +311,81 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         h(
           'div',
           { className: 'novel-assistant-column' },
+          bookId && state.assistant
+            ? h(
+                'div',
+                { className: 'nh-chat-bar' },
+                h(
+                  'div',
+                  { className: 'nh-chat-switch', role: 'group', 'aria-label': '对话方式' },
+                  ...[false, true].map((reader) =>
+                    h(
+                      'button',
+                      {
+                        key: String(reader),
+                        type: 'button',
+                        'aria-pressed': reader === readerMode,
+                        disabled: reader && needsAnswer,
+                        title: reader && needsAnswer ? '请先处理助手的问题' : undefined,
+                        onClick: () => setReaderSession(reader ? session.id : null),
+                      },
+                      icon(React, reader ? 'chat' : 'spark'),
+                      reader ? '书友共讨' : '创作对话',
+                    ),
+                  ),
+                ),
+                !readerMode && !needsAnswer
+                  ? h('div', { className: 'nh-chat-tools', ref: setActionHost })
+                  : null,
+                !readerMode
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        disabled: resetting,
+                        className: 'nh-clear-chat',
+                        'aria-label': resetting ? '正在清空…' : '清空聊天',
+                        title:
+                          '清空聊天。只重开当前聊天；正文、大纲、记忆、设定和草稿仍保留。彻底换故事请在书库选择重新开始。',
+                        onClick: async () => {
+                          const running = !!session.running || !!statuses.get(session.id)?.pendingInteraction;
+                          if (
+                            !globalThis.confirm(
+                              running
+                                ? '停止当前生成并重开聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。要换掉旧故事，请在书库选择“重新开始”。'
+                                : '重开当前聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。要换掉旧故事，请在书库选择“重新开始”。',
+                            )
+                          )
+                            return;
+                          setResetting(true);
+                          setResetError('');
+                          const revision = ++navigationRevision;
+                          try {
+                            await resetBookConversation(ctx, session, {
+                              stopActivity: running,
+                              isCurrent: () => revision === navigationRevision,
+                            });
+                            navigation.dialogue();
+                          } catch (error) {
+                            if (error.name !== 'AbortError') setResetError(error.message);
+                          } finally {
+                            setResetting(false);
+                          }
+                        },
+                      },
+                      icon(React, 'trash'),
+                    )
+                  : null,
+              )
+            : null,
+          bookId ? h('div', { className: 'nh-reader-host', ref: setReaderHost, hidden: !readerMode }) : null,
           h(
             'aside',
             {
               className: 'novel-desk-assistant',
               id: assistantId,
               'aria-label': '创作助手对话',
-              hidden: !state.assistant,
+              hidden: !state.assistant || readerMode,
             },
             conversation,
             bookId && session.blank && !session.running && !needsAnswer
@@ -370,7 +405,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                   className: 'novel-author-dock',
                   'aria-label': '创作要求与操作',
                   'data-pending-interaction': needsAnswer ? 'true' : 'false',
-                  hidden: !state.assistant && !state.authorInput && !needsAnswer,
+                  hidden: readerMode || (!state.assistant && !state.authorInput && !needsAnswer),
                 },
                 ...(globalThis.document?.body?.dataset?.novelEngine === 'n' && state.assistant
                   ? [h(Review, { id: session.id, key: session.id })]
@@ -381,12 +416,6 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                   ref: bindSessionComposerHost,
                   'data-session-id': session.id,
                 }),
-                h(
-                  'details',
-                  { key: 'shortcuts', className: 'novel-author-shortcuts', open: !state.compact },
-                  h('summary', null, '写作操作'),
-                  h('div', { className: 'novel-author-actions', ref: setActionHost }),
-                ),
               )
             : null,
         ),

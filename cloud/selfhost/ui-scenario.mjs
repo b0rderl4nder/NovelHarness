@@ -265,9 +265,31 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     const box = await editor.boundingBox();
     assert(box && box.width > Math.min(width - 60, 240), 'Writer became too narrow.');
     await shot('manuscript-' + width);
-    const reader = page.getByRole('dialog', { name: '书友共讨' });
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    await expect(button('书友共讨')).toHaveCount(0);
+    await button('创作助手').click();
+    await expect(button('创作对话')).toHaveAttribute('aria-pressed', 'true');
+    const dock = page.locator('.novel-author-dock');
+    await expect(dock).toBeVisible();
+    const dockBox = await dock.boundingBox();
+    const tools = button('写作工具');
+    await tools.press('Enter');
+    for (const name of ['写作', '审稿', '检查前后矛盾', '润色本章', '写章节收尾'])
+      await expect(button(name)).toBeVisible();
+    await overflow();
+    await expect(page.locator('.nh-writing-pop')).toBeInViewport({ ratio: 0.99 });
+    await shot('tools-' + width);
+    assert.deepEqual(await dock.boundingBox(), dockBox);
+    await page.keyboard.press('Escape');
+    await expect(tools).toBeFocused();
+    await expect(button('审稿')).toBeHidden();
+    await tools.click();
+    const reader = page.getByRole('region', { name: '书友共讨' });
     await page.getByRole('button', { name: '书友共讨', exact: true }).click();
     await expect(reader).toBeVisible();
+    await expect(dock).toBeHidden();
+    await expect(button('清空聊天')).toBeHidden();
+    await expect(tools).toBeHidden();
     await expect(reader.getByRole('button', { name: '人物选择' })).toBeEnabled();
     await overflow();
     await shot('reader-' + width);
@@ -277,6 +299,10 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
         const input = route.request().postDataJSON();
         assert.equal(input.path, 'chapters/00001.md');
         assert(input.hash);
+        if (input.question === '第二个问题') {
+          assert.equal(input.history.at(-1).answer, '那封信让我一直惦记着。');
+          return route.fulfill({ status: 409, json: { error: '已保存的正文有更新，请重新开始讨论。' } });
+        }
         await route.fulfill({
           contentType: 'application/x-ndjson',
           body: [
@@ -291,10 +317,23 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
       await page.route(target, stub);
       await reader.getByRole('button', { name: '人物选择' }).click();
       await expect(reader.getByText('那封信让我一直惦记着。')).toBeVisible();
+      const field = reader.getByRole('textbox', { name: '和书友聊聊' });
+      await field.fill('第二个问题');
+      await button('创作对话').click();
+      await expect(button('审稿')).toBeHidden();
+      await button('书友共讨').click();
+      await expect(field).toHaveValue('第二个问题');
+      await expect(reader.getByText('那封信让我一直惦记着。')).toBeVisible();
+      await reader.getByRole('button', { name: '发送' }).click();
+      await expect(reader.getByRole('alert')).toContainText('正文有更新');
+      await expect(field).toHaveValue('第二个问题');
       await reader.getByRole('button', { name: '清空讨论' }).click();
+      await expect(field).toHaveValue('第二个问题');
+      await expect(reader.getByRole('alert')).toHaveCount(0);
+      await field.fill('');
       await page.unroute(target, stub);
     }
-    await reader.getByRole('button', { name: '关闭书友共讨' }).click();
+    await button('返回书稿').click();
     await expect(reader).not.toBeVisible();
     await waitEditor(editor, changed);
     if (width === 390) {
@@ -351,6 +390,12 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   await verifyComposer();
   const composer = page.locator('[contenteditable="true"]:not(.cm-content):visible').first();
   await composer.fill('调整面板时保留的未发送创作要求');
+  const proseRect = await editor.boundingBox();
+  await page.getByRole('button', { name: '书友共讨', exact: true }).click();
+  await shot('reader-split');
+  assert.deepEqual(await editor.boundingBox(), proseRect);
+  await page.getByRole('button', { name: '创作对话', exact: true }).click();
+  await expect(composer).toHaveText('调整面板时保留的未发送创作要求');
   const retainedNode = await assistant.evaluateHandle((node) => node.firstElementChild);
   const handle = await splitter.boundingBox();
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 100);
@@ -408,11 +453,14 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'hidden' });
   await shot('manuscript-light');
+  await page.getByRole('button', { name: '创作助手', exact: true }).click();
+  await page.getByRole('button', { name: '写作工具', exact: true }).click();
+  await shot('tools-light');
   await page.getByRole('button', { name: '书友共讨', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '书友共讨' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '书友共讨' })).toBeVisible();
   await shot('reader-light');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog', { name: '书友共讨' })).not.toBeVisible();
+  await page.getByRole('button', { name: '返回书稿', exact: true }).click();
+  await expect(page.getByRole('region', { name: '书友共讨' })).not.toBeVisible();
   await clickSidebarEntry(page, 'button', '设置');
   await settings.getByRole('button', { name: '通用设置', exact: true }).click();
   await settings.getByRole('button', { name: '深色', exact: true }).click();

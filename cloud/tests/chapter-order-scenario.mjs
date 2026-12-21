@@ -293,9 +293,8 @@ export async function verifyChapterOrder({ page, context, origin, restoreBookId,
       await request.continue();
     });
     try {
-      const shortcuts = page.locator('.novel-author-shortcuts');
-      if (!(await shortcuts.evaluate((node) => node.open)))
-        await shortcuts.locator(':scope > summary').click();
+      await page.getByRole('button', { name: '创作助手', exact: true }).click();
+      await page.getByRole('button', { name: '写作工具', exact: true }).click();
       await page.getByRole('button', { name: '写作', exact: true }).click();
       let deadline;
       await Promise.race([

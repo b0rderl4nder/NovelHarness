@@ -244,9 +244,9 @@ try {
   });
   // Fill the existing native composer without a duplicate writing form.
   const shortcutToggle = page.getByRole('button', { name: '写作', exact: true });
+  await page.getByRole('button', { name: '创作助手', exact: true }).click();
   await composer.fill(uiTask.marker + ' 把三下改成两下，再往后写。');
-  const shortcuts = page.locator('.novel-author-shortcuts');
-  if (!(await shortcuts.evaluate((node) => node.open))) await shortcuts.locator(':scope > summary').click();
+  await page.getByRole('button', { name: '写作工具', exact: true }).click();
   await shortcutToggle.click();
   await page.getByText('同一写作入口已保存修改与新增。', { exact: true }).waitFor({ state: 'attached' });
   const finalText = mixed.replace('三下', '两下') + '\n\n她退后半步。';

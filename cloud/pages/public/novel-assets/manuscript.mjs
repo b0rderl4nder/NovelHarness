@@ -123,7 +123,90 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       navigation,
     });
   }
-  function WorkspaceEditor({ bookId, sessionId, navigation, onDialogue, actionHost, headingHost }) {
+  function WritingTools({ busy, selected, chapter, hasText, hasBody, run }) {
+    const [open, setOpen] = React.useState(false);
+    const id = React.useId();
+    const menu = useDisclosure(React, open, () => setOpen(false));
+    const actions = [
+      ['pen', selected ? '按选段要求写作' : '写作', '按输入框里的要求改写或续写', true, 'write'],
+      ['search', '审稿', '读本章，给出修改建议', chapter, 'review'],
+      [
+        'outline',
+        '检查前后矛盾',
+        '对照前文核对情节与设定',
+        chapter && hasText,
+        'review',
+        'write',
+        'continuity',
+      ],
+      [
+        'spark',
+        selected ? '润色选段' : '润色本章',
+        '调整措辞和节奏，保留原意',
+        chapter && hasText,
+        'rewrite',
+        'deai',
+      ],
+      ['book', '写章节收尾', '接着已有正文写到本章结尾', chapter && hasBody, 'continue', 'ending'],
+    ];
+    return h(
+      'div',
+      { className: 'nh-writing-picker' },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'nh-writing-toggle',
+          ref: menu.trigger,
+          'aria-expanded': open,
+          'aria-controls': open ? id : undefined,
+          onClick: () => setOpen(!open),
+        },
+        icon(React, 'pen'),
+        '写作工具',
+        icon(React, 'down'),
+      ),
+      open
+        ? h(
+            'div',
+            { id, ref: menu.surface, className: 'nh-writing-pop' },
+            ...actions.map(([glyph, label, hint, available, ...args]) =>
+              h(
+                'button',
+                {
+                  key: glyph,
+                  type: 'button',
+                  'aria-label': label,
+                  disabled: busy || !available,
+                  onClick: () => {
+                    setOpen(false);
+                    menu.trigger.current?.focus({ preventScroll: true });
+                    run(...args);
+                  },
+                },
+                icon(React, glyph),
+                h(
+                  'span',
+                  null,
+                  label,
+                  h('small', null, available ? hint : chapter ? '需要先写入正文' : '需要先打开章节'),
+                ),
+              ),
+            ),
+          )
+        : null,
+    );
+  }
+  function WorkspaceEditor({
+    bookId,
+    sessionId,
+    navigation,
+    onDialogue,
+    actionHost,
+    readerMode,
+    readerHost,
+    headingHost,
+  }) {
     return h(ManuscriptBody, {
       sessionId,
       tab: { contentId: ADDRESS + bookId },
@@ -132,6 +215,8 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
       embedded: true,
       onDialogue,
       actionHost,
+      readerMode,
+      readerHost,
       headingHost,
     });
   }
@@ -144,10 +229,16 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     embedded = false,
     onDialogue,
     actionHost,
+    readerMode,
+    readerHost,
     headingHost,
   }) {
     const renderActions = (node) =>
-      embedded && actionHost && createPortal ? createPortal(node, actionHost, 'novel-writing-actions') : node;
+      embedded
+        ? actionHost && createPortal
+          ? createPortal(node, actionHost, 'novel-writing-actions')
+          : null
+        : node;
     const renderHeading = (node) =>
       embedded && headingHost && createPortal ? createPortal(node, headingHost, 'novel-book-heading') : node;
     const id = tab.contentId.slice(ADDRESS.length);
@@ -167,7 +258,6 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     const [message, setMessage] = useState('正在读取书稿…'),
       [busy, setBusy] = useState(false),
       [view, setPanel] = useState('chapter');
-    const [readerOpen, showReader] = useState(false);
     const chapterOutline = view === 'chapter-outline';
     const panel = chapterOutline ? 'outline' : view;
     const [review, setReviewState] = useState(null),
@@ -1880,17 +1970,47 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         style: typesetting.style,
         'data-quiet': canFocus && quiet ? 'true' : undefined,
       },
-      panel === 'chapter' && document?.path?.startsWith('chapters/')
-        ? h(ReaderPanel, {
-            key: document.path,
-            open: readerOpen,
-            dismiss: () => showReader(false),
-            book: id,
-            path: document.path,
-            hash: document.hash,
-            title: document.chapterTitle || '当前章',
-            dirty: dirty || !!conflict || !!history || !!liveCandidate,
-          })
+      readerHost && createPortal
+        ? createPortal(
+            panel === 'chapter' && document?.path?.startsWith('chapters/')
+              ? h(ReaderPanel, {
+                  key: document.path,
+                  open: readerMode,
+                  book: id,
+                  path: document.path,
+                  hash: document.hash,
+                  title: document.chapterTitle || '当前章',
+                  dirty:
+                    dirty ||
+                    !!conflict ||
+                    !!history ||
+                    !!liveCandidate ||
+                    !!order ||
+                    !!opening ||
+                    !!candidate,
+                })
+              : h(
+                  'section',
+                  { 'aria-label': '书友共讨', className: 'nh-reader-empty' },
+                  icon(React, 'book'),
+                  h('strong', null, '从正文开始聊'),
+                  h('p', null, '书友只读已保存的章节。'),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      disabled: !!opening || !listing,
+                      onClick: () => {
+                        appNavigation.manuscript();
+                        browsePanel('chapter');
+                      },
+                    },
+                    '打开正文',
+                  ),
+                ),
+            readerHost,
+            'reader-panel',
+          )
         : null,
       renderHeading(
         h(
@@ -1978,22 +2098,6 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
               label,
             ),
           ),
-          panel === 'chapter' && !history && !order && !liveCandidate
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'nh-reader-trigger',
-                  'aria-label': '书友共讨',
-                  title: '和忠实书友聊聊已写的正文',
-                  'aria-haspopup': 'dialog',
-                  disabled: !!opening || !document?.path?.startsWith('chapters/'),
-                  onClick: () => showReader(true),
-                },
-                icon(React, 'chat'),
-                h('span', null, '书友共讨'),
-              )
-            : null,
           embedded && createPortal && !history && !order && !opening
             ? h('div', { className: 'novel-illustration-host', ref: setIllustrationHost })
             : null,
@@ -3143,7 +3247,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         ? renderActions(
             h(
               'footer',
-              { className: 'novel-ms-ai', role: 'group', 'aria-label': 'AI 写作操作' },
+              { className: 'nh-writing', role: 'group', 'aria-label': 'AI 写作操作' },
               !embedded
                 ? h(
                     'div',
@@ -3152,61 +3256,14 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
                     h('button', { type: 'button', onClick: editWritingInstruction }, '编辑要求'),
                   )
                 : null,
-              h(
-                'div',
-                { className: 'novel-ms-actions' },
-                h(
-                  'button',
-                  {
-                    'data-variant': 'primary',
-                    disabled: busy,
-                    title: '按对话中的要求创作，可同时改前文、续写后文',
-                    onClick: () => perform(() => start('write')),
-                  },
-                  selection?.text ? '按选段要求写作' : '写作',
-                ),
-                h(
-                  'button',
-                  {
-                    disabled: busy || !document?.path.startsWith('chapters/'),
-                    title: '使用当前对话框的文字审稿',
-                    onClick: () => perform(() => start('review')),
-                  },
-                  '审稿',
-                ),
-                document?.path.startsWith('chapters/')
-                  ? h(
-                      'details',
-                      { className: 'novel-more-writing' },
-                      h('summary', null, '更多写作'),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          disabled: busy || !text.trim(),
-                          onClick: () => perform(() => start('review', 'write', 'continuity')),
-                        },
-                        '检查前后矛盾',
-                      ),
-                      h(
-                        'button',
-                        {
-                          disabled: busy || !text.trim(),
-                          onClick: () => perform(() => start('rewrite', 'deai')),
-                        },
-                        selection?.text ? '润色选段' : '润色本章',
-                      ),
-                      h(
-                        'button',
-                        {
-                          disabled: busy || !text.replace(/^\uFEFF?#[^\r\n]*(?:\r?\n|$)/, '').trim(),
-                          onClick: () => perform(() => start('continue', 'ending')),
-                        },
-                        '写章节收尾',
-                      ),
-                    )
-                  : null,
-              ),
+              h(WritingTools, {
+                busy,
+                selected: !!selection?.text,
+                chapter: !!document?.path.startsWith('chapters/'),
+                hasText: !!text.trim(),
+                hasBody: !!text.replace(/^\uFEFF?#[^\r\n]*(?:\r?\n|$)/, '').trim(),
+                run: (...args) => perform(() => start(...args)),
+              }),
             ),
           )
         : null,

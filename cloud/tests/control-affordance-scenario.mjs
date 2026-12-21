@@ -87,12 +87,12 @@ export async function verifyControlAffordance({ page, context, origin, model, ro
         await page.getByRole('button', { name: '正文', exact: true }).click();
         await waitEditor(editor, text);
         await page.getByRole('button', { name: '创作助手', exact: true }).click();
-        const shortcuts = page.locator('.novel-author-shortcuts');
-        if (!(await shortcuts.evaluate((e) => e.open))) await shortcuts.locator(':scope > summary').click();
+        const tools = page.getByRole('button', { name: '写作工具', exact: true });
+        await measure(tools, { touch });
+        await tools.click();
         const actions = page.getByRole('group', { name: 'AI 写作操作', exact: true });
-        await measure(actions.getByRole('button', { name: '写作', exact: true }), { touch });
-        await measure(actions.getByRole('button', { name: '审稿', exact: true }), { touch });
-        await measure(actions.locator('.novel-more-writing > summary'), { touch });
+        for (const name of ['写作', '审稿', '检查前后矛盾', '润色本章', '写章节收尾'])
+          await measure(actions.getByRole('button', { name, exact: true }), { touch });
         await page.screenshot({
           path: resolve(root, 'test-results/cloud-controls-assistant-' + width + '-' + theme + '.png'),
           fullPage: true,

@@ -6,12 +6,12 @@ import { watch } from 'node:fs';
 import { sameHostSecret } from '../host/host-wire.mjs';
 import { startOfficialNovel } from '../official/novel/runtime.mjs';
 import { startNovelWeb } from '../official/novel/web.mjs';
+import { productionStore } from '../official/novel/workbench-environment.mjs';
 const manifest = JSON.parse(await readFile('production-runtime.json','utf8'));
 assert.equal(manifest.format,'novel-private-production-runtime-v1');
 assert.equal(manifest.dataPolicy,'preserve-current-formal-only');
-assert(manifest.layout === undefined || manifest.layout === 'desktop-v1');
 if (manifest.comfyConfig) process.env.NOVEL_COMFY_CONFIG ??= resolve(manifest.comfyConfig);
-const root=resolve(manifest.layout==='desktop-v1'?'../data':'data/official-validation/integration/formal-promotion'),home=join(root,'home');
+const root=productionStore(process.cwd(),manifest.layout),home=join(root,'home');
 const receipt=JSON.parse(await readFile(join(root,'promotion.json'),'utf8'));
 assert.equal(receipt.codeRevision,manifest.sourceRevision);
 const port=Number(process.env.NOVEL_PRODUCTION_PORT ?? 3213);
@@ -46,6 +46,6 @@ try {
   assert.equal(app.ctx.get('agents').list().length,0,'No paid turns may resume automatically.');
   web=await startNovelWeb(app,{ownerKey,home,port,lanHosts:hosts,publicOrigin,isPublished});
   await writeFile('production-running.json',JSON.stringify({pid:process.pid,port,sourceRevision:manifest.sourceRevision,
-    readyAt:new Date().toISOString(),dataPolicy:manifest.dataPolicy,publicOrigin}));
+    readyAt:new Date().toISOString(),dataPolicy:manifest.dataPolicy,publicOrigin,environmentId:app.environmentId}));
   console.log(JSON.stringify({ready:true,port,sourceRevision:manifest.sourceRevision}));
 } catch(error){console.error(error.stack);await stop();process.exitCode=1;}

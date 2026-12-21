@@ -49,6 +49,7 @@ import './novel-role.test.mjs';
 import './prompt-templates.test.mjs';
 import './filesystem-contract.test.mjs';
 import './production-wire.test.mjs';
+import './workbench-environment.test.mjs';
 import './official-host-gateway.test.mjs';
 import './prompt-policy.test.mjs';
 import './prompt-sources.test.mjs';

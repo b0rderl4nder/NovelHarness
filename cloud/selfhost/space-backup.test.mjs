@@ -83,9 +83,11 @@ test('encrypted space recovery includes WAL state, original PIN and credentials,
   }
 });
 
-test('a stopped official formal installation is archived without registering its original store', async () => {
+for (const desktop of [false, true]) test('stopped private backup and restore, desktop layout: ' + desktop, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'novel-formal-fixture-'));
-  const source = join(temp, 'data/official-validation/integration/formal-promotion');
+  const source = join(temp, desktop ? 'data' : 'data/official-validation/integration/formal-promotion');
+  const runtime = desktop ? join(temp, 'runtime') : temp;
+  if (desktop) await mkdir(runtime);
   const home = join(source, 'home'),
     output = join(temp, 'formal.nhspace');
   const restore = join(temp, 'shared-copy'),
@@ -96,13 +98,14 @@ test('a stopped official formal installation is archived without registering its
   await mkdir(home, { recursive: true });
   const write = (path, value) => writeFile(path, JSON.stringify(value));
   const running = (pid) =>
-    write(join(temp, 'production-running.json'), {
+    write(join(runtime, 'production-running.json'), {
       pid,
       dataPolicy: policy,
       sourceRevision: revision,
       port: 3211,
     });
-  await write(join(temp, 'production-runtime.json'), {
+  await write(join(runtime, 'production-runtime.json'), {
+    ...(desktop ? { layout: 'desktop-v1' } : {}),
     format: 'novel-private-production-runtime-v1',
     dataPolicy: policy,
     sourceRevision: revision,

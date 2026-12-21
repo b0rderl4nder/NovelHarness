@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { stageClientMedia } from './client-media.mjs';
 
-export async function installNovelClientBase() {
+export async function installNovelClientBase({ desktop = false } = {}) {
   const modules = resolve('cloud/official/node_modules');
   const base = resolve('data/official-validation/integration/baseline');
   await stageClientMedia(modules, join(base, 'host-assets/client-media'));
@@ -36,7 +36,9 @@ export async function installNovelClientBase() {
     }
     await writeFile(target, next);
   }
-  const plugin = resolve('data/official-validation/integration/client-plugin');
+  const plugin = resolve(
+    desktop ? '../plugins/novel-harness-bridge' : 'data/official-validation/integration/client-plugin',
+  );
   const { novelAssetsRevision } = JSON.parse(
     await readFile(resolve('data/official-validation/integration/baseline.json'), 'utf8'),
   );

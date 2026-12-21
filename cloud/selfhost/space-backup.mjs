@@ -108,8 +108,11 @@ function assertStopped(running) {
 
 async function formalBackupSource(root) {
   const suffix = 'data/official-validation/integration/formal-promotion';
-  const runtime = resolve(root, '../../../..');
-  if (relative(runtime, root).replaceAll('\\', '/') !== suffix)
+  const desktop = basename(root) === 'data';
+  const runtime = desktop ? resolve(root, '../runtime') : resolve(root, '../../../..');
+  if (
+    desktop ? (await realpath(runtime)) !== runtime : relative(runtime, root).replaceAll('\\', '/') !== suffix
+  )
     throw new Error('请选择已登记的私人数据目录，或旧正式站的 formal-promotion 目录。');
   const names = await readdir(root);
   if (
@@ -137,6 +140,7 @@ async function formalBackupSource(root) {
   const policy = 'preserve-current-formal-only';
   if (
     manifest.format !== 'novel-private-production-runtime-v1' ||
+    (desktop ? manifest.layout !== 'desktop-v1' : manifest.layout !== undefined) ||
     manifest.dataPolicy !== policy ||
     promotion.format !== 'novel-formal-only-promotion-v1' ||
     promotion.dataPolicy !== policy ||

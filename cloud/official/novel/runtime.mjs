@@ -1,7 +1,7 @@
 // Isolated official-host composition. Never changes the active release, formal
 // storage, public relay or any network configuration.
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { installHostCompatibility } from './host-compat.mjs';
@@ -29,6 +29,15 @@ export async function startOfficialNovel({
   assert(!shared || (!staging && !production && !anonymous));
   assert(!shared || dataRoot, 'Shared deployment requires an explicit registered store.');
   assert(!dataRoot || anonymous || shared);
+  // Only an independently packaged private runtime can select this fixed
+  // sibling layout. Never accept a path from a request or a visitor profile.
+  const desktop =
+    production && JSON.parse(await readFile('production-runtime.json', 'utf8')).layout === 'desktop-v1';
+  if (desktop) {
+    dataRoot = resolve('../data');
+    for (const path of [resolve('.'), dataRoot, join(dataRoot, 'home'), resolve('../plugins')])
+      assert.equal(await realpath(path), path, 'Private desktop paths must be physical directories.');
+  }
   let sharedAudience;
   assert(
     requestedMode === undefined || ['enabled', 'disabled', 'removed'].includes(requestedMode),
@@ -66,8 +75,13 @@ export async function startOfficialNovel({
   } else assert(!installationPrepared);
   if (production) {
     assert(!fixtureEndpoint, 'Production credentials cannot be sent to a fixture.');
-    assert.equal(resolve(home), join(allowed, 'formal-promotion/home'));
-    assert.equal(resolve(sqlite), join(allowed, 'formal-promotion/main.sqlite'));
+    const store = desktop ? allowed : join(allowed, 'formal-promotion');
+    assert.equal(resolve(home), join(store, 'home'));
+    assert.equal(resolve(sqlite), join(store, 'main.sqlite'));
+    if (desktop) {
+      assert.equal(await realpath(sqlite), resolve(sqlite));
+      assert.equal(rel, 'home');
+    }
     const receipt = JSON.parse(await readFile(join(home, '../promotion.json'), 'utf8'));
     assert.equal(receipt.format, 'novel-formal-only-promotion-v1');
     assert.equal(receipt.dataPolicy, 'preserve-current-formal-only');
@@ -125,7 +139,7 @@ export async function startOfficialNovel({
   // must never change that tree or select an engine for another visitor.
   const engine =
     !installationPrepared && (production || staging || fixtureEndpoint) && !requestedMode
-      ? await prepareEngine(home)
+      ? await prepareEngine(home, desktop ? resolve('../plugins/n-writing') : undefined)
       : null;
   const core = await import(pathToFileURL(join(modules, 'dsh-purge/lib/core.js')));
   const targets = Object.values(core.targetFiles(process.env.DSH_BASE)).flat().filter(Boolean);
@@ -140,13 +154,19 @@ export async function startOfficialNovel({
   if (!installationPrepared) {
     assert.equal((await core.revertAll(process.env.DSH_BASE)).errors.length, 0);
     await installHostCompatibility();
-    await installNovelClientBase();
+    await installNovelClientBase({ desktop });
   }
   const {
     profile,
     bundle,
     mode: purgeMode,
-  } = await configureNovelProfile({ home, modules, requestedMode: engine?.mode ?? requestedMode, dataRoot });
+  } = await configureNovelProfile({
+    home,
+    modules,
+    requestedMode: engine?.mode ?? requestedMode,
+    dataRoot,
+    desktop,
+  });
   let patches = [];
   if (purgeMode !== 'removed' && !installationPrepared) {
     const backup = await core.backupAll(process.env.DSH_BASE);

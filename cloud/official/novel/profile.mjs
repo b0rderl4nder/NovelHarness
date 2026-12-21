@@ -60,7 +60,7 @@ function stripPurge(rows) {
   });
 }
 
-export async function configureNovelProfile({ home, modules, requestedMode, dataRoot }) {
+export async function configureNovelProfile({ home, modules, requestedMode, dataRoot, desktop = false }) {
   const rel = relative(resolve(dataRoot ?? 'data/official-validation/integration'), resolve(home));
   assert(rel && !rel.startsWith('..') && !isAbsolute(rel));
   const profile = join(home, 'profiles', NOVEL_PROFILE),
@@ -124,7 +124,10 @@ export async function configureNovelProfile({ home, modules, requestedMode, data
     ...existing?.dependencies,
     [hostBundle]: 'file:' + bundle.replaceAll('\\', '/'),
     'novel-harness-bridge':
-      'file:' + resolve('data/official-validation/integration/client-plugin').replaceAll('\\', '/'),
+      'file:' +
+      resolve(
+        desktop ? '../plugins/novel-harness-bridge' : 'data/official-validation/integration/client-plugin',
+      ).replaceAll('\\', '/'),
   };
   if (mode === 'removed') delete dependencies['dsh-purge'];
   else dependencies['dsh-purge'] ??= '1.1.82';

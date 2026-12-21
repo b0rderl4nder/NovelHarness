@@ -77,7 +77,12 @@ gateway.prepareInvocation = function (request, ...args) {
 process.on('message', async (message) => {
   if (message?.type === 'start' && !web) {
     try {
-      web = await startNovelWeb(app, { ownerKey: message.key, home, initialPin: message.initialPin });
+      web = await startNovelWeb(app, {
+        ownerKey: message.key,
+        home,
+        accounts: message.accounts,
+        initialPin: message.initialPin,
+      });
       process.send({ type: 'ready', origin: web.origin });
     } catch (error) {
       process.send({

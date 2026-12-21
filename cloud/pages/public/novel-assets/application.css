@@ -3356,3 +3356,80 @@ html[data-novel-visible-viewport] .novel-author-input [data-question-key] > sect
     display: none;
   }
 }
+
+.nh-connections h2 small {
+  font: 500 13px system-ui;
+  color: var(--studio-muted);
+  margin-left: 12px;
+}
+.nh-connections .nh-connection-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.nh-connections :is(select, input) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--studio-line);
+  border-radius: 12px;
+  font: inherit;
+  background: var(--studio-paper);
+  color: inherit;
+}
+.nh-connections :is(select, input):not([type='hidden']) {
+  flex: 1 1 170px;
+}
+.nh-connections :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nh-connections [role='status'] {
+  position: sticky;
+  top: 0;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--studio-tint);
+  color: var(--studio-ink);
+  z-index: 1;
+}
+.novel-application.nh-embedded {
+  padding: 0;
+  height: auto;
+  background: transparent;
+  overflow: visible;
+}
+.nh-embedded .novel-account-note {
+  margin: 0 0 14px;
+  padding: 16px 18px;
+}
+.nh-embedded .novel-account-note:first-of-type {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+}
+.nh-embedded .novel-account-note:first-of-type p {
+  margin: 6px 0 0;
+}
+.nh-embedded .novel-account-note:first-of-type button {
+  grid-column: 2;
+  grid-row: 1/3;
+  align-self: center;
+}
+.nh-connections :is(h2, button) {
+  overflow-wrap: anywhere;
+}
+.nh-connections summary {
+  cursor: pointer;
+}
+.nh-connections p {
+  font-size: 14px;
+  color: var(--dsw-alias-label-secondary);
+}
+.nh-connections pre {
+  background: var(--dsw-alias-bg-base);
+  padding: 12px;
+  border-radius: 10px;
+}

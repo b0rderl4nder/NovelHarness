@@ -27,6 +27,7 @@ jobs:
       - run: node --max-old-space-size=128 cloud/tests/run.mjs
       - run: npm run build
       - run: npm run test:public:integration
+      - run: node --max-old-space-size=192 --test --test-concurrency=1 desktop/desktop.test.mjs
       - run: npx playwright install --with-deps chromium
       - run: npm run test:public:browser
       - uses: actions/upload-artifact@v4

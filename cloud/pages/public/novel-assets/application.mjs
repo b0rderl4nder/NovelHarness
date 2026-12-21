@@ -21,6 +21,12 @@ export function installApplication(ctx, React, { createPortal } = {}) {
   const h = React.createElement;
   const owner = new AbortController();
   ctx.effect(() => () => owner.abort(), 'novel: book navigation lifetime');
+  const accounts = globalThis.document?.body?.dataset.nhAccounts === 'true';
+  if (accounts) {
+    const bus = new BroadcastChannel('nh-logout');
+    bus.onmessage = () => location.replace('/');
+    ctx.effect(() => () => bus.close(), 'novel: account signout');
+  }
   const anonymous = globalThis.document?.body?.dataset.novelAuth === 'anonymous';
   const TitleEditor = createTitleEditor(React);
   const Review = createReview(React, ctx);
@@ -607,15 +613,16 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         'a',
         {
           href: '/account/',
-          'aria-label': '数据与访问',
-          title: '数据与访问',
+          'aria-label': accounts ? '账号与连接设置' : '数据与访问',
+          title: accounts ? '账号与连接设置' : '数据与访问',
           onClick: (e) => {
             e.preventDefault();
-            navigation.account();
+            if (accounts && modelLauncher) modelLauncher('nh-connections');
+            else navigation.account();
           },
         },
         icon(React, 'user'),
-        wide ? h('span', null, '数据与访问') : null,
+        wide ? h('span', null, accounts ? '账号与连接设置' : '数据与访问') : null,
       ),
     );
   }
@@ -840,7 +847,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     return h(
       'header',
       { className: 'novel-app-heading' },
-      h('h1', null, '数据与访问'),
+      h('h1', null, accounts ? '账号与连接设置' : '数据与访问'),
       h(
         'button',
         { type: 'button', onClick: () => navigation.library() },
@@ -977,7 +984,245 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         : null,
     );
   }
+  if (accounts)
+    ctx.effect(
+      () =>
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            { name: 'settings.section', id: 'nh-connections', label: () => '账号与连接', order: 3 },
+            () => h(DesktopAccount, { embedded: true }),
+          ),
+        ),
+      'novel: account settings',
+    );
+  function DesktopAccount({ embedded = false }) {
+    const [state, setState] = React.useState(null),
+      [busy, setBusy] = React.useState(false),
+      [notice, setNotice] = React.useState('');
+    const [method, setMethod] = React.useState('quick');
+    const load = async () => {
+      const res = await fetch('/_account/status', { cache: 'no-store' });
+      if (!res.ok) throw Error('无法读取账号');
+      const data = await res.json();
+      if (!data.login) location.replace('/');
+      else setState(data);
+    };
+    React.useEffect(() => {
+      const refresh = () => load().catch(() => setNotice('无法读取连接状态'));
+      refresh();
+      window.addEventListener('focus', refresh);
+      return () => window.removeEventListener('focus', refresh);
+    }, []);
+    async function send(action, data = {}, done) {
+      if (busy) return;
+      setBusy(true);
+      setNotice('');
+      try {
+        const res = await fetch('/_account/' + action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        });
+        const out = await res.json();
+        if (!res.ok) throw Error(out.error);
+        if (action === 'logout') {
+          new BroadcastChannel('nh-logout').postMessage('out');
+          location.replace('/');
+          return;
+        }
+        await load();
+        done?.();
+      } catch (e) {
+        setNotice(e.message || '请重试');
+      } finally {
+        setBusy(false);
+      }
+    }
+    function connection(kind, label) {
+      const url = state[kind],
+        lan = kind === 'lan';
+      return h(
+        'section',
+        { className: 'novel-account-note' },
+        h('h2', null, label, h('small', null, url ? '已开启' : '关闭')),
+        url
+          ? h(
+              'div',
+              null,
+              h('p', null, h('code', null, url)),
+              h(
+                'div',
+                { className: 'nh-connection-row' },
+                h(
+                  'button',
+                  {
+                    onClick: () =>
+                      navigator.clipboard.writeText(url).then(
+                        () => setNotice('地址已复制'),
+                        () => setNotice('请手动复制地址'),
+                      ),
+                  },
+                  '复制网址',
+                ),
+                h(
+                  'button',
+                  { disabled: busy, onClick: () => send('network', { kind, value: '' }) },
+                  '关闭' + label,
+                ),
+              ),
+              h(
+                'p',
+                null,
+                lan
+                  ? '首次访问请核对本机证书 SHA-256 指纹。'
+                  : state.temporary
+                    ? '临时地址在退出后失效，部分实时状态可能延迟。'
+                    : '本机入口为 127.0.0.1:3232。请在反向代理启用 WebSocket 并保留 Host。',
+              ),
+              lan ? h('code', null, state.fingerprint) : null,
+            )
+          : h(
+              'form',
+              {
+                onSubmit: (e) => {
+                  e.preventDefault();
+                  send('network', { kind, value: new FormData(e.currentTarget).get('value') });
+                },
+              },
+              lan
+                ? h('p', null, '同一网络的电脑或手机可用账号登录。请选择可信的局域网网卡。')
+                : h(
+                    'div',
+                    null,
+                    h('p', null, '主机运行期间允许从外网登录。临时网址由 Cloudflare 提供，关闭即失效。'),
+                    h(
+                      'select',
+                      { 'aria-label': '公网方式', value: method, onChange: (e) => setMethod(e.target.value) },
+                      h('option', { value: 'quick' }, '临时网址 · 无需域名'),
+                      h('option', { value: 'proxy' }, '已有 HTTPS 域名'),
+                      h('option', { value: 'cloud' }, 'Cloudflare 免费子域名'),
+                    ),
+                  ),
+              !lan && method === 'cloud'
+                ? h(
+                    'ol',
+                    null,
+                    h(
+                      'li',
+                      null,
+                      '在 Cloudflare 创建 Worker，启用 workers.dev 子域名。Workers VPC 处于公测期，请核对套餐和请求额度。',
+                    ),
+                    h(
+                      'li',
+                      null,
+                      '创建 Tunnel 并在本机运行官方连接器。为 127.0.0.1:3232 建立 HTTP VPC 服务，绑定到 Worker，变量名为 NH。',
+                    ),
+                    h('li', null, '用以下脚本转发请求，部署后在下方填写 Worker 的 HTTPS 地址。'),
+                    h('pre', null, 'export default { fetch(request, env) { return env.NH.fetch(request) } }'),
+                  )
+                : null,
+              !lan && method === 'proxy'
+                ? h('p', null, '反向代理到 http://127.0.0.1:3232，保留原始 Host 和 WebSocket 升级头。')
+                : null,
+              h(
+                'div',
+                { className: 'nh-connection-row' },
+                lan
+                  ? h(
+                      'select',
+                      { name: 'value', 'aria-label': '局域网地址' },
+                      state.interfaces.length
+                        ? state.interfaces.map((ip) => h('option', { key: ip, value: ip }, ip))
+                        : h('option', null, '没有可用网卡'),
+                    )
+                  : method === 'quick'
+                    ? h('input', { type: 'hidden', name: 'value', value: 'quick' })
+                    : h('input', {
+                        type: 'url',
+                        name: 'value',
+                        required: true,
+                        placeholder: 'https://你的域名',
+                        'aria-label': 'HTTPS 域名',
+                      }),
+                h(
+                  'button',
+                  {
+                    disabled: busy || (lan && !state.interfaces.length),
+                    type: 'submit',
+                    'data-variant': 'primary',
+                  },
+                  !lan && method === 'quick' ? '获取临时网址' : '开启' + label,
+                ),
+              ),
+            ),
+      );
+    }
+    return h(
+      embedded ? 'section' : 'main',
+      {
+        className: 'novel-application novel-account nh-connections' + (embedded ? ' nh-embedded' : ''),
+        'aria-label': '账号与连接设置',
+      },
+      embedded ? null : h(AccountHeading),
+      notice || busy || state?.warning
+        ? h('p', { role: 'status' }, busy ? '正在处理…' : notice || state?.warning)
+        : null,
+      state
+        ? h(
+            'section',
+            { className: 'novel-account-note' },
+            h('h2', null, state.login),
+            h('p', null, '书稿、对话和模型配置按账号保存在这台主机上。'),
+            h('button', { onClick: () => send('logout'), disabled: busy }, '退出登录'),
+          )
+        : null,
+      state?.manage ? connection('lan', '局域网') : null,
+      state?.manage ? connection('public', '公网') : null,
+      state?.manage
+        ? h(
+            'details',
+            { className: 'novel-account-note' },
+            h('summary', null, '添加独立账号'),
+            h(
+              'form',
+              {
+                className: 'nh-connection-row',
+                onSubmit: (e) => {
+                  e.preventDefault();
+                  const form = e.currentTarget;
+                  send('create', Object.fromEntries(new FormData(form)), () => {
+                    setNotice('账号已创建');
+                    form.reset();
+                  });
+                },
+              },
+              h('input', {
+                name: 'login',
+                'aria-label': '新账号',
+                required: true,
+                minLength: 2,
+                maxLength: 40,
+                placeholder: '新账号',
+              }),
+              h('input', {
+                name: 'password',
+                'aria-label': '新密码',
+                type: 'password',
+                autoComplete: 'new-password',
+                required: true,
+                minLength: 12,
+                maxLength: 128,
+                placeholder: '密码，至少 12 位',
+              }),
+              h('button', { disabled: busy }, '创建账号'),
+            ),
+          )
+        : null,
+    );
+  }
+
   function Account() {
+    if (accounts) return h(DesktopAccount);
     if (anonymous)
       return h(
         'main',

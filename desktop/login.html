@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>NovelHarness · 登录</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font:
+        15px/1.6 'Segoe UI',
+        'Microsoft YaHei',
+        sans-serif;
+      color: #edf1fa;
+      background: #101216;
+    }
+    body {
+      margin: 0;
+      display: grid;
+      min-height: 100dvh;
+      place-items: center;
+    }
+    main {
+      width: min(348px, 86vw);
+      padding: 30px 0;
+    }
+    b {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      letter-spacing: 0.04em;
+    }
+    svg {
+      background: #91bfff;
+      border-radius: 13px;
+      padding: 10px;
+    }
+    h1 {
+      font-size: 27px;
+      letter-spacing: 0.01em;
+      margin: 32px 0 2px;
+    }
+    p {
+      color: #a6aeba;
+      margin: 4px 0 25px;
+    }
+    label {
+      display: block;
+      margin-top: 18px;
+    }
+    input,
+    button {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 12px 14px;
+      margin-top: 6px;
+      background: #1d2026;
+      border: 1px solid #393e47;
+      border-radius: 13px;
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      cursor: pointer;
+      background: #99c4ff;
+      color: #0f2037;
+      font-weight: bold;
+      margin-top: 24px;
+    }
+    button:disabled {
+      opacity: 0.6;
+    }
+    *:focus-visible {
+      outline: 2px solid #99c4ff;
+      outline-offset: 2px;
+    }
+    [role='alert'] {
+      color: #ffb1ae;
+      margin-top: 12px;
+    }
+  </style>
+  <main>
+    <b
+      ><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#112338" stroke-width="1.7">
+        <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14" /></svg
+      >NovelHarness</b
+    >
+    <h1>登录你的书库</h1>
+    <p>同一主机上的同一账号，在各设备同步。</p>
+    <form hidden>
+      <label
+        >账号<input
+          name="login"
+          required
+          minlength="2"
+          maxlength="40"
+          autocomplete="username"
+          placeholder="账号名"
+      /></label>
+      <label
+        >密码<input
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required
+          minlength="12"
+          maxlength="128"
+          placeholder="至少 12 个字符"
+      /></label>
+      <button>登录</button>
+    </form>
+    <div role="alert"></div>
+  </main>
+  <script>
+    const form = document.querySelector('form'),
+      error = document.querySelector('[role=alert]'),
+      button = document.querySelector('button');
+    async function init() {
+      const data = await (await fetch('/_account/status')).json();
+      if (data.login) return location.replace('/');
+      if (data.setup) {
+        document.querySelector('h1').textContent = '创建主机管理员';
+        document.querySelector('p').textContent = '用这个账号登录其他设备。请妥善保存密码。';
+        form.elements.password.autocomplete = 'new-password';
+        button.textContent = '创建并进入书库';
+      }
+      form.hidden = false;
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (button.disabled) return;
+        button.disabled = true;
+        error.textContent = '';
+        try {
+          const res = await fetch('/_account/' + (data.setup ? 'setup' : 'login'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.fromEntries(new FormData(form))),
+          });
+          if (res.ok) {
+            button.textContent = '正在加载写作引擎…';
+            location.replace('/');
+            return;
+          }
+          error.textContent = (await res.json()).error;
+        } catch {
+          error.textContent = '主机暂不可用，请稍后重试。';
+        }
+        button.disabled = false;
+      };
+    }
+    init().catch(() => (error.textContent = '无法连接主机，请刷新。'));
+  </script>
+</html>

@@ -24,9 +24,12 @@ export async function startSelfHostedServer({
   dataDirectory,
   initialPin,
   ingress,
+  accounts,
 } = {}) {
   if (!['isolated', 'shared'].includes(mode)) throw new Error('Invalid deployment mode.');
   const shared = mode === 'shared';
+  if (accounts && (shared || host !== '127.0.0.1' || publicOrigin))
+    throw Error('Account access owns external listeners.');
   ingress = ingressMode(mode, publicOrigin || '', ingress);
   if (!Number.isInteger(maxVisitors) || maxVisitors < 1 || maxVisitors > 8)
     throw new Error('MAX_ACTIVE_VISITORS must be an integer from 1 to 8.');
@@ -50,7 +53,7 @@ export async function startSelfHostedServer({
     );
     lease = await claimInstallationLease(runtime, dataRoot, mode);
     let identity;
-    if (!shared) {
+    if (!shared && !accounts) {
       const legacy =
         dataRoot === resolve(runtime, 'data/official-validation/integration/visitors')
           ? join(runtime, 'visitor-secret.json')
@@ -160,7 +163,8 @@ export async function startSelfHostedServer({
             child.kill();
           }, 60000);
           child.on('message', (m) => {
-            if (m.type === 'booted') child.send({ type: 'start', key, ...(shared ? { initialPin } : {}) });
+            if (m.type === 'booted')
+              child.send({ type: 'start', key, accounts: !!accounts, ...(shared ? { initialPin } : {}) });
             if (m.type === 'failed') {
               startupError = new Error(
                 m.code === 'PIN_SETUP_REQUIRED'
@@ -232,6 +236,7 @@ export async function startSelfHostedServer({
           })?.outside.origin ?? null
         );
       }
+      if (accounts) return accounts.origin(req);
       if (publicOrigin && req.headers.host === new URL(publicOrigin).host) return publicOrigin;
       return directHosts.has(req.headers.host) ? 'http://' + req.headers.host : null;
     }
@@ -247,6 +252,15 @@ export async function startSelfHostedServer({
     server = createServer(async (req, res) => {
       const outside = requestOrigin(req);
       if (!outside || !validRequest(req, outside)) return error(res, 403, '请求来源不正确。');
+      const account = accounts?.identify(req, outside);
+      if (accounts) {
+        try {
+          if (await accounts.handle(req, res, outside, account)) return;
+        } catch {
+          return error(res, 503, '账号服务暂不可用。');
+        }
+        if (!account) return error(res, 401, '请先登录。');
+      }
       if (!shared && /^\/login\/?(?:\?|$)/.test(req.url))
         return res.writeHead(302, { location: '/', 'cache-control': 'no-store' }).end();
       if (req.url === '/api/health')
@@ -266,12 +280,17 @@ export async function startSelfHostedServer({
       if (req.url === '/api/deployment/details' && !shared)
         return error(res, 404, '访客模式不公开部署主机的位置与网络配置。');
       try {
-        let id = shared ? 'shared' : identity.read(req.headers.cookie);
+        let id = shared ? 'shared' : (account?.id ?? identity.read(req.headers.cookie));
         if (!id) {
           const token = identity.issue();
           id = token.split('.')[0];
           res.setHeader('set-cookie', identity.cookie(token, new URL(origin).protocol === 'https:'));
-        } else if (!shared && req.method === 'GET' && /^\/(?:api\/novels)?(?:\?|$)/.test(req.url)) {
+        } else if (
+          !shared &&
+          !accounts &&
+          req.method === 'GET' &&
+          /^\/(?:api\/novels)?(?:\?|$)/.test(req.url)
+        ) {
           res.setHeader('set-cookie', identity.renew(id, new URL(origin).protocol === 'https:'));
           res.setHeader('cache-control', 'no-store');
         }
@@ -336,6 +355,8 @@ export async function startSelfHostedServer({
               entry.subscriptions++;
             }
             const h = { ...response.headers };
+            if (accounts && !/\bimmutable\b/.test(h['cache-control'] || ''))
+              h['cache-control'] = 'private, no-store';
             if (!shared) delete h['set-cookie'];
             else if (h['set-cookie'])
               h['set-cookie'] = h['set-cookie'].flatMap((v) =>
@@ -355,8 +376,12 @@ export async function startSelfHostedServer({
     server.on('upgrade', async (req, socket, head) => {
       const reject = () =>
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-      const id = shared ? 'shared' : identity.read(req.headers.cookie),
-        outside = requestOrigin(req);
+      const outside = requestOrigin(req);
+      const id = shared
+        ? 'shared'
+        : accounts
+          ? outside && accounts.identify(req, outside)?.id
+          : identity.read(req.headers.cookie);
       if (!id || !outside || !validRequest(req, outside)) return reject();
       try {
         const entry = await getVisitor(id, false);
@@ -425,6 +450,7 @@ export async function startSelfHostedServer({
         dataDirectory: dataRoot,
       }),
     );
+    await accounts?.start(server);
     await lease.ready({ pid: process.pid, origin, port: server.address().port });
     return {
       origin,
@@ -443,6 +469,7 @@ export async function startSelfHostedServer({
             throw new Error('AI or HTTP requests are still active.');
           }
         }
+        await accounts?.close();
         for (const socket of sockets) socket.destroy();
         server.closeAllConnections();
         await new Promise((yes) => server.close(yes));

@@ -59,7 +59,16 @@ async function boundedBody(request, limit) {
 
 export async function startNovelWeb(
   app,
-  { ownerKey, home, lanHosts = [], port = 0, publicOrigin = '', isPublished = () => true, initialPin },
+  {
+    ownerKey,
+    home,
+    accounts = false,
+    lanHosts = [],
+    port = 0,
+    publicOrigin = '',
+    isPublished = () => true,
+    initialPin,
+  },
 ) {
   // This adapter is not a deployment switch. Production secrets cannot be
   // accidentally supplied to the present synthetic, loopback-only lab.
@@ -725,6 +734,7 @@ export async function startNovelWeb(
     if (staging) html = html.replace('<body', '<body data-novel-environment="lan-staging"');
     if (app.engine)
       html = html.replace('<body', '<body data-novel-engine="' + app.engine.status().active + '"');
+    if (anonymous && accounts) html = html.replace('<body', '<body data-nh-accounts="true"');
     if (anonymous) html = html.replace('<body', '<body data-novel-auth="anonymous"');
     if (anonymous || shared)
       html = html.replace('<body', '<body data-novel-mode="' + (shared ? 'shared' : 'isolated') + '"');

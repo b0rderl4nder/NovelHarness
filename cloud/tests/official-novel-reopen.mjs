@@ -32,14 +32,13 @@ try {
     'bash',
     'grep',
     'glob',
-    'purge_status',
   ])
     assert(agent.ctx.get('tools').get(name, agent), 'Tool missing after restart: ' + name);
   report.passed = true;
   report.manuscriptsAndHistoryByteIdentical = true;
   report.syntheticConversationEventPrefixIdentical = true;
   report.syntheticConversationEffectiveMessagesIdentical = true;
-  report.virtualWorkspaceAndOriginalPluginRestored = true;
+  report.virtualWorkspaceRestored = true;
   report.realHistoricalAgentsResumed = 0;
 } catch (error) {
   report.failure = String(error.stack ?? error);

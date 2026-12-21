@@ -42,7 +42,7 @@ export async function stageClientMedia(modules, assets) {
     for (const match of source.matchAll(/\/__host-assets\/client-media\/[a-f0-9]{64}\.(?:webp|png|jpeg)/g))
       await access(join(assets, clientMediaFile(match[0]).name));
     if (!next.media.size) continue;
-    // Purge owns these backups. Do not rebase or overwrite a patched module.
+    // Do not overwrite legacy host backups.
     try {
       await access(file + '.dshpurge.bak');
       continue;

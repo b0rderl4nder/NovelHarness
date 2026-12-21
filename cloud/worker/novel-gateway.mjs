@@ -24,7 +24,7 @@ export async function novelGateway(request, env, ctx, native) {
   if (!session.ok) return json({ error: '原生认证服务不可用。' }, 503);
   if ((await session.json()).authenticated !== true) return json({ error: '请先登录。' }, 401);
   if (purge) {
-    return json({ error: '小说适配版入口已退役；完整版使用 dsh-purge 原生入口。' }, 410);
+    return json({ error: '此插件已移除。' }, 410);
   }
   if (catalog) {
     if (request.method !== 'GET') return json({ error: '不支持此请求方式。' }, 405);

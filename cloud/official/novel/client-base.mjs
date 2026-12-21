@@ -23,9 +23,7 @@ export async function installNovelClientBase({ desktop = false } = {}) {
     if (before.equals(next)) continue;
     const upstream = target + '.novel-upstream.bak';
     if (!existsSync(upstream)) await copyFile(target, upstream);
-    // A no-op original Restore may retain an identical backup. Once the base
-    // artifact changes, rebase that backup through the plugin's backupAll so
-    // removing dsh-purge retains the novel UI rather than reverting to stock UI.
+    // Do not overwrite unmanaged edits left behind by an older installation.
     const backup = target + '.dshpurge.bak';
     if (existsSync(backup)) {
       assert(

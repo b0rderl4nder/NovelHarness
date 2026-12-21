@@ -154,7 +154,7 @@ try {
   const targetFs = await ctx.get('fs').resolve(file);
   assert.equal(await ctx.get('fs').readText(targetFs), mixed);
   const assembly = await ctx.get('systemPrompt').assemble({ agent, scope: agent, signal: exec.signal });
-  assert(assembly.sections.some((section) => section.name === 'dsh-purge' && section.text));
+  assert(!assembly.sections.some((section) => section.name === 'dsh-purge' && section.text));
   const workflow = assembly.contexts.find((item) => item.name === 'novel:authoring-workflow');
   assert.equal(workflow, undefined, 'Retired dynamic task instructions must not reappear.');
   const identity = (value) => value.contexts.find((item) => item.name === 'novel:book-identity')?.text;
@@ -172,11 +172,11 @@ try {
   app.storage.fs.writeFileSync(bookRoot + '/AGENTS.md', '本书测试约定：NOVEL_VFS_INSTRUCTIONS_VERIFIED。');
   report.gates.nativeNovelTools = true;
   report.nativeNovelTools = {
-    officialHostAndOriginalPlugin: true,
+    officialHostWithoutPurge: true,
     originalToolDefinitionsRegistered: names.length,
     originalProposalPublished: true,
     genericReadSeesSameManuscript: true,
-    originalPurgeWithoutRetiredDynamicInstructions: true,
+    nativeWithoutRetiredDynamicInstructions: true,
     secondAgentLoopAdded: false,
     currentBookIdentityTracksRenameAndDirectory: true,
   };

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, realpath, lstat, symlink, unlink, readlink } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute } from 'node:path';
-import { parse, stringify } from 'yaml';
+import { parse, stringify, parseDocument } from 'yaml';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 
 // Previous lab-only generated profiles remain untouched for comparison. This
@@ -60,7 +60,7 @@ function stripPurge(rows) {
   });
 }
 
-export async function configureNovelProfile({ home, modules, requestedMode, dataRoot, desktop = false }) {
+export async function configureNovelProfile({ home, modules, dataRoot, desktop = false }) {
   const rel = relative(resolve(dataRoot ?? 'data/official-validation/integration'), resolve(home));
   assert(rel && !rel.startsWith('..') && !isAbsolute(rel));
   const profile = join(home, 'profiles', NOVEL_PROFILE),
@@ -68,10 +68,6 @@ export async function configureNovelProfile({ home, modules, requestedMode, data
   await mkdir(bundle, { recursive: true });
   const manifestPath = join(profile, 'package.json');
   const existing = await json(manifestPath);
-  const mode =
-    requestedMode ??
-    (existing ? (existing.dsh?.profile?.bundles?.includes('dsh-purge') ? 'enabled' : 'removed') : 'enabled');
-  assert(['enabled', 'disabled', 'removed'].includes(mode));
   const patchPath = join(profile, 'cordis.patch.yml');
   let text;
   try {
@@ -79,46 +75,35 @@ export async function configureNovelProfile({ home, modules, requestedMode, data
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  // Only explicit lifecycle operations change the plugin row. Normal startup
-  // leaves the complete user patch byte-identical, including native UI edits.
-  if (text === undefined || requestedMode !== undefined || !existing) {
-    const rows = text === undefined ? [] : parse(text);
-    assert(Array.isArray(rows), 'User profile patch must be a YAML sequence.');
-    let next;
-    if (mode === 'removed') {
-      const saved = rows.flatMap((row) =>
-        purgeRow(row) ? [row] : row.insert?.some(purgeRow) ? [{ insert: row.insert.filter(purgeRow) }] : [],
-      );
-      if (saved.length)
-        await writeFileAtomic(join(profile, 'purge-removed.json'), JSON.stringify(saved), { mode: 0o600 });
-      next = stripPurge(rows);
-    } else {
-      next = rows;
-      let bodies = next.flatMap((row) => row.insert ?? []).filter(purgeRow);
-      if (!bodies.length) {
-        const saved = await json(join(profile, 'purge-removed.json'));
-        if (saved) {
-          assert(Array.isArray(saved), 'Saved plugin profile is invalid.');
-          next.push(...saved);
-          bodies = next.flatMap((row) => row.insert ?? []).filter(purgeRow);
+  // Retire the old managed entries once. Preserve unrelated user YAML byte-for-byte on normal boots.
+  const rows = text === undefined ? [] : (parse(text) ?? []);
+  assert(Array.isArray(rows), 'User profile patch must be a YAML sequence.');
+  const removed = rows.flatMap((row) =>
+    purgeRow(row) ? [row] : row.insert?.some(purgeRow) ? [{ insert: row.insert.filter(purgeRow) }] : [],
+  );
+  if (removed.length)
+    await writeFileAtomic(join(profile, 'purge-removed.json'), JSON.stringify(removed), { mode: 0o600 });
+  if (text === undefined || removed.length)
+    await writeFileAtomic(patchPath, stringify(stripPurge(rows)), { mode: 0o600 });
+  // Old private installs may also have granted the plugin permission to run build scripts.
+  const workspace = join(profile, 'pnpm-workspace.yaml');
+  const source = await readFile(workspace, 'utf8').catch((e) => {
+    if (e.code !== 'ENOENT') throw e;
+  });
+  if (source?.includes('dsh-purge')) {
+    const yaml = parseDocument(source);
+    if (!yaml.errors.length) {
+      const builds = yaml.get('allowBuilds');
+      let changed = false;
+      for (const item of [...(Array.isArray(builds?.items) ? builds.items : [])]) {
+        const name = item.key?.value;
+        if (name === 'dsh-purge' || name?.startsWith?.('dsh-purge@')) {
+          builds.delete(name);
+          changed = true;
         }
       }
-      if (!bodies.length) {
-        next.push({
-          insert: [
-            {
-              id: 'dsh-purge',
-              name: 'dsh-purge',
-              inject: ['systemPrompt', 'tools'],
-              config: { enabled: mode === 'enabled', autoApplyOnStart: false, autoUpdateOnStart: false },
-            },
-          ],
-        });
-      } else for (const body of bodies) body.config = { ...body.config, enabled: mode === 'enabled' };
-      for (const row of next.filter(purgeRow)) row.config = { ...row.config, enabled: mode === 'enabled' };
+      if (changed) await writeFileAtomic(workspace, String(yaml), { mode: 0o600 });
     }
-    const updated = stringify(next);
-    if (updated !== text) await writeFileAtomic(patchPath, updated, { mode: 0o600 });
   }
   const dependencies = {
     ...existing?.dependencies,
@@ -129,8 +114,7 @@ export async function configureNovelProfile({ home, modules, requestedMode, data
         desktop ? '../plugins/novel-harness-bridge' : 'data/official-validation/integration/client-plugin',
       ).replaceAll('\\', '/'),
   };
-  if (mode === 'removed') delete dependencies['dsh-purge'];
-  else dependencies['dsh-purge'] ??= '1.1.82';
+  delete dependencies['dsh-purge'];
   const others = (existing?.dsh?.profile?.bundles ?? []).filter(
     (name) => !['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-purge', hostBundle].includes(name),
   );
@@ -143,13 +127,7 @@ export async function configureNovelProfile({ home, modules, requestedMode, data
       ...existing?.dsh,
       profile: {
         ...existing?.dsh?.profile,
-        bundles: [
-          '@deepseek-ai/dsh-base',
-          '@deepseek-ai/dsh-web-app',
-          ...(mode === 'removed' ? [] : ['dsh-purge']),
-          hostBundle,
-          ...others,
-        ],
+        bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', hostBundle, ...others],
       },
     },
   };
@@ -185,12 +163,12 @@ export async function configureNovelProfile({ home, modules, requestedMode, data
   }
   await linkPrivate(nodeModules, hostBundle, bundle, false, owned);
   await linkPrivate(nodeModules, 'novel-harness-bridge', join(modules, 'novel-harness-bridge'), false, owned);
-  await linkPrivate(nodeModules, 'dsh-purge', join(modules, 'dsh-purge'), mode === 'removed', owned);
+  await linkPrivate(nodeModules, 'dsh-purge', join(modules, 'dsh-purge'), true, owned);
   if (owned)
     await writeFileAtomic(
       ownershipPath,
       JSON.stringify({ format: 'novelharness-profile-dependencies-v1', targets: owned }),
       { mode: 0o600 },
     );
-  return { profile, bundle, mode };
+  return { profile, bundle };
 }

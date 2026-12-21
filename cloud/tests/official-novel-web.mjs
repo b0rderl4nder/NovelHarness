@@ -1,4 +1,4 @@
-// Real existing novel UI over official DSH + original full plugin. All writes
+// Real existing novel UI over official DSH. All writes
 // target a private snapshot and a synthetic book; no real model credentials.
 import assert from 'node:assert/strict';
 import { copyFile, readFile, writeFile } from 'node:fs/promises';
@@ -195,23 +195,8 @@ try {
   assert.equal(await page.title(), '小说工作台');
   await openChapter(page, 'chapters/1.md');
   await waitEditor(page.getByRole('textbox', { name: '书稿正文', exact: true }), original);
-  stage = 'native-plugin';
-  const status = await context.request.get(web.origin + '/dsh-purge/status');
-  assert.equal(status.status(), 200);
-  assert.equal((await status.json()).plugin_version, '1.1.82');
-  await status.dispose();
-  const launcher = page.getByRole('button', { name: /dsh-purge/i }).first();
-  await launcher.click();
-  await page
-    .getByText(/清洗|Clean/, { exact: true })
-    .first()
-    .waitFor();
-  await page.screenshot({ path: join(root, 'novel-plugin-desktop.png') });
-  await page.getByRole('button', { name: '收起', exact: true }).click();
-  await page
-    .getByText(/清洗|Clean/, { exact: true })
-    .first()
-    .waitFor({ state: 'hidden' });
+  const retired=await context.request.get(web.origin+'/dsh-purge/status');
+  assert.equal(retired.status(),410);await retired.dispose();
   stage = 'native-edit-contract';
   report.nativeEditContract = await verifyNativeEditContract({
     page,
@@ -401,7 +386,7 @@ try {
   assert.deepEqual(await readFile('data/local-host/active.json'), activeBefore);
   report.passed = true;
   report.novelShellReused = true;
-  report.nativePluginClient = true;
+  report.retiredPluginUnavailable = true;
   report.assistantPublishesAndLeftEditorRefreshes = true;
   report.mobileNoPageOverflow = true;
   report.remaining = [

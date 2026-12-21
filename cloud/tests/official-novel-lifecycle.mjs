@@ -1,5 +1,5 @@
 // Managed profile lifecycle, not the upstream global desktop/shim uninstaller.
-// Every host boot is a fresh process; the four states share one isolated DB.
+// Every host boot is a fresh process; both native boots share one isolated DB.
 import assert from 'node:assert/strict';
 import { copyFile, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join, relative } from 'node:path';
@@ -60,7 +60,7 @@ try {
       storage.close();
     }
     report.states = [];
-    for (const state of ['enabled', 'disabled', 'removed', 'reinstalled']) {
+    for (const state of ['native', 'reopened']) {
       await promisify(execFile)(
         process.execPath,
         ['--max-old-space-size=384', 'cloud/tests/official-novel-lifecycle.mjs', state],
@@ -70,14 +70,13 @@ try {
       assert.equal(result.passed, true, 'Lifecycle subprocess did not pass.');
       report.states.push(result);
     }
-    report.profileRemovalAndReinstall = true;
+    report.nativeProfileReopen = true;
     report.exactRestoreRetainsNovelClientAndHostSeams = true;
   } else {
-    assert(['enabled', 'disabled', 'removed', 'reinstalled'].includes(phase));
-    const mode = phase === 'reinstalled' ? 'enabled' : phase;
+    assert(['native', 'reopened'].includes(phase));
     const witness = JSON.parse(await readFile(witnessPath, 'utf8'));
     model = await startModelFixture();
-    app = await startOfficialNovel({ sqlite, home, fixtureEndpoint: model.url, purgeMode: mode });
+    app = await startOfficialNovel({ sqlite, home, fixtureEndpoint: model.url });
     const ctx = app.ctx;
     assert.equal(
       sha(app.storage.fs.readFileSync(witness.file, 'utf8')),
@@ -92,7 +91,7 @@ try {
     );
     const profile = JSON.parse(await readFile(join(app.profile, 'package.json'), 'utf8'));
     assert(profile.dependencies['novel-harness-bridge'].startsWith('file:'), 'Novel client dependency lost.');
-    assert.equal(profile.dsh.profile.bundles.includes('dsh-purge'), mode !== 'removed');
+    assert.equal(profile.dsh.profile.bundles.includes('dsh-purge'), false);
     const session = await ctx.get('sessionController').create({ cwd: witness.bookRoot });
     const agent = ctx.get('agents').get(session.sessionId);
     const tools = agent.ctx.get('tools');
@@ -109,7 +108,7 @@ try {
       'glob',
     ])
       assert(tools.get(name, agent), 'Novel/native tool lost during lifecycle: ' + name);
-    assert.equal(!!tools.get('purge_status', agent), mode === 'enabled');
+    assert.equal(!!tools.get('purge_status', agent), false);
     const exec = { agent, signal: new AbortController().signal, callId: 'lifecycle-prepare' };
     const prepared = JSON.parse(
       await tools
@@ -135,26 +134,9 @@ try {
     assert(assembly.contexts.some((item) => item.name === 'novel:authoring-workflow' && item.text));
     assert.equal(
       assembly.sections.some((item) => item.name === 'dsh-purge' && !!item.text),
-      mode === 'enabled',
+      false,
     );
-    const core = await import(pathToFileURL(resolve('cloud/official/node_modules/dsh-purge/lib/core.js')));
-    const base = resolve('cloud/official/node_modules/@deepseek-ai');
-    const targets = [...new Set(Object.values(core.targetFiles(base)).flat().filter(Boolean))];
-    if (phase === 'enabled') {
-      witness.patchBases = [];
-      for (const file of targets) {
-        const rel = relative(resolve('cloud/official'), file);
-        assert(!rel.startsWith('..'), 'Host target outside isolated installation.');
-        witness.patchBases.push({ path: rel, sha: sha(await readFile(file + '.dshpurge.bak')) });
-      }
-    }
-    if (phase === 'removed') {
-      for (const item of witness.patchBases)
-        assert.equal(
-          sha(await readFile(resolve('cloud/official', item.path))),
-          item.sha,
-          'Restore differs from novel-aware baseline.',
-        );
+    {
       for (const [name, asset] of [
         ['conversation', 'conversation'],
         ['sidebar', 'sidebar'],
@@ -179,7 +161,7 @@ try {
     report.novelAndNativeToolsRetained = true;
     report.novelAutoPublishWorks = true;
     report.novelWorkflowRetained = true;
-    report.purgeEnabled = mode === 'enabled';
+    report.purgeEnabled = false;
     report.originalBooksUnchanged = true;
   }
   assert.equal(sha(await readFile('data/local-host/active.json')), sha(activeBefore));

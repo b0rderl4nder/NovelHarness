@@ -1,3 +1,4 @@
+import { createReaderPanel } from './reader-panel.mjs';
 import {
   makeDocumentClient,
   changedLines,
@@ -75,6 +76,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
   const ConflictEditor = createConflictEditor(React);
   const ProseEditor = createProseEditor(React);
   const DocumentHistory = createDocumentHistory(React, ProseEditor);
+  const ReaderPanel = createReaderPanel(React);
   const ChapterNavigation = createChapterNavigation(React);
   const ContentManagement = createContentManagement(React);
   const ChapterOrderEditor = createChapterOrderEditor(React);
@@ -165,6 +167,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
     const [message, setMessage] = useState('正在读取书稿…'),
       [busy, setBusy] = useState(false),
       [view, setPanel] = useState('chapter');
+    const [readerOpen, showReader] = useState(false);
     const chapterOutline = view === 'chapter-outline';
     const panel = chapterOutline ? 'outline' : view;
     const [review, setReviewState] = useState(null),
@@ -1877,6 +1880,18 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
         style: typesetting.style,
         'data-quiet': canFocus && quiet ? 'true' : undefined,
       },
+      panel === 'chapter' && document?.path?.startsWith('chapters/')
+        ? h(ReaderPanel, {
+            key: document.path,
+            open: readerOpen,
+            dismiss: () => showReader(false),
+            book: id,
+            path: document.path,
+            hash: document.hash,
+            title: document.chapterTitle || '当前章',
+            dirty: dirty || !!conflict || !!history || !!liveCandidate,
+          })
+        : null,
       renderHeading(
         h(
           'header',
@@ -1963,6 +1978,22 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
               label,
             ),
           ),
+          panel === 'chapter' && !history && !order && !liveCandidate
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'nh-reader-trigger',
+                  'aria-label': '书友共讨',
+                  title: '和忠实书友聊聊已写的正文',
+                  'aria-haspopup': 'dialog',
+                  disabled: !!opening || !document?.path?.startsWith('chapters/'),
+                  onClick: () => showReader(true),
+                },
+                icon(React, 'chat'),
+                h('span', null, '书友共讨'),
+              )
+            : null,
           embedded && createPortal && !history && !order && !opening
             ? h('div', { className: 'novel-illustration-host', ref: setIllustrationHost })
             : null,

@@ -320,7 +320,7 @@ export async function verifyOfficialNovelLoop({ ctx, model, agent, file, service
     readsAvailableDuringGeneration: true,
     concurrentEditRetainedWithCandidateAndHistory: true,
     clearOutlinePreservesProseAndHistory: true,
-    originalPurgeEnabled: true,
+    originalPurgeEnabled: false,
     retiredDynamicInstructionsAbsentAtModelBoundary: true,
     currentBookIdentityRetainedAtModelBoundary: true,
     originalInstructionsLoadFromVirtualFilesystem: true,

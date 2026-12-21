@@ -6,32 +6,27 @@ import { tmpdir } from 'node:os';
 import { prepareEngine, withWritingBudget } from '../official/novel/writing-engine.mjs';
 import { reviewLastReply } from '../pages/public/novel-assets/writing-settings.mjs';
 
-test('one engine per private host, stale writes, cancellation and rollback after interrupted boot', async () => {
+test('legacy choices migrate to native without implicitly enabling another plugin', async () => {
   const home = await mkdtemp(join(tmpdir(), 'novel-engine-'));
   try {
     const start = () => prepareEngine(home, join(home, 'missing'));
-    const app = await start();
-    await app.ready('enabled');
-    assert.equal(app.status().active, 'purge');
-    await assert.rejects(app.schedule('n', 'purge'));
-    await assert.rejects(app.schedule('invalid', 'purge'));
-    await app.schedule('none', 'purge');
-    await assert.rejects(app.schedule('purge', 'purge'));
-    assert.equal(app.status().active, 'purge');
-    await app.schedule('purge', 'none');
-    await app.schedule('none', 'purge');
-    assert.equal((await start()).mode, 'removed');
-    const fallback = await start();
-    assert.equal(fallback.mode, 'enabled');
-    await fallback.ready('enabled');
-    await fallback.schedule('none', 'purge');
-    const disabled = await start();
-    await disabled.ready('removed');
-    assert.equal((await start()).mode, 'removed');
-    await writeFile(join(home, 'writing-engine.json'), JSON.stringify({ active: 'purge', next: 'n' }));
-    const unavailable = await start();
-    assert.equal(unavailable.mode, 'enabled');
-    assert.equal(unavailable.classifySource, undefined);
+    for (const state of [
+      null,
+      { active: 'purge', next: 'purge' },
+      { active: 'purge', next: 'n' },
+      { active: 'none', next: 'purge' },
+    ]) {
+      if (state) await writeFile(join(home, 'writing-engine.json'), JSON.stringify(state));
+      const app = await start();
+      await app.ready();
+      assert.equal(app.status().active, 'none');
+      assert.equal(app.status().next, 'none');
+      assert.equal(app.classifySource, undefined);
+      await assert.rejects(app.schedule('purge', 'none'));
+      await assert.rejects(app.schedule('none', 'purge'));
+      await assert.rejects(app.schedule('n', 'none'));
+      await app.schedule('none', 'none');
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

@@ -6,7 +6,6 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { privateDirectory } from './private-directory.mjs';
 import { verificationTransport } from './verification-transport.mjs';
-import { resolveInjectText } from '../official/node_modules/dsh-purge/lib/rules.js';
 import {
   reserveBeforeRequest,
   usageUpperCost,
@@ -94,8 +93,6 @@ try {
     const credentials = parse(await readFile(join(home, '.credentials.yaml'), 'utf8'));
     apiKey = credentials.refs?.DEEPSEEK_API_KEY;
     assert(typeof apiKey === 'string' && apiKey.length >= 16);
-    const operator = resolveInjectText(home);
-    assert.equal(operator.source, 'default');
     const deployed = await import(
       pathToFileURL(resolve('data/official-validation/integration/baseline/worker/prompt-templates.mjs'))
     );
@@ -195,7 +192,7 @@ try {
         max_tokens: ['low', 'high', 'max'].includes(job.effort) ? 8192 : 3600,
         stream: true,
         system:
-          (job.operator === 'off' ? '你是一位中文小说作者。按作者要求和给定资料写正文。' : operator.text) +
+          '你是一位中文小说作者。按作者要求和给定资料写正文。' +
           '\n\n本次是独立小说片段评测，全部资料已内联，不提供工具；只返回作品正文，不声称读取或保存文件，不返回路径或执行汇报。',
         thinking: { type: ['low', 'high', 'max'].includes(job.effort) ? 'enabled' : 'disabled' },
         ...(['low', 'high', 'max'].includes(job.effort)

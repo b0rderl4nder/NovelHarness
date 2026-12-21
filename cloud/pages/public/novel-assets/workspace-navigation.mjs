@@ -5,7 +5,8 @@ export function useDisclosure(React, open, close) {
     surface = React.useRef(null);
   const callback = React.useRef(close);
   callback.current = close;
-  React.useEffect(() => {
+  // Bind dismissal before the first visible frame, including rapid keyboard input.
+  React.useLayoutEffect(() => {
     if (!open || !trigger.current) return;
     const doc = trigger.current.ownerDocument;
     const away = (event) => {

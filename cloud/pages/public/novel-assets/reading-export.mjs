@@ -11,7 +11,7 @@ export function createReadingExport(React) {
       [message, setMessage] = React.useState('');
     const [expanded, setExpanded] = React.useState(false);
     const menu = useDisclosure(React, expanded, () => {
-      if (menu.trigger.current) menu.trigger.current.parentElement.open = false;
+      setExpanded(false);
     });
     const controller = React.useRef(null);
     const localDraft = React.useRef(hasLocalDraft);
@@ -65,10 +65,18 @@ export function createReadingExport(React) {
     }
     return h(
       'details',
-      { className: 'novel-reading-export', onToggle: (e) => setExpanded(e.currentTarget.open) },
+      { className: 'novel-reading-export', open: expanded },
       h(
         'summary',
-        { ref: menu.trigger, 'aria-label': '导出成稿', title: '导出成稿' },
+        {
+          ref: menu.trigger,
+          onClick: (e) => {
+            e.preventDefault();
+            setExpanded((v) => !v);
+          },
+          'aria-label': '导出成稿',
+          title: '导出成稿',
+        },
         icon(React, 'download'),
         h('span', null, '导出成稿'),
       ),

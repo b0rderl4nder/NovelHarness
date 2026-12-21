@@ -205,6 +205,11 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     await expect.poll(async () => (await bounds()).height).toEqual(baseline.height);
     await page.keyboard.press('Escape');
     await expect(page.locator('.novel-export-panel')).toBeHidden();
+    const exportControl = page.locator('.novel-reading-export > summary');
+    await expect(exportControl).toBeFocused();
+    await exportControl.press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.novel-export-panel')).toBeHidden();
     await overflow();
   }
   await page.setViewportSize(restoreSize);

@@ -1,10 +1,13 @@
-﻿Unicode True
+Unicode True
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
+!define NH_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NovelHarness"
 Name "NovelHarness"
 OutFile "NovelHarness-Setup-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\NovelHarness"
+InstallDirRegKey HKCU "${NH_KEY}" "InstallLocation"
 SetCompressor zlib
 !define MUI_ICON "bin\NovelHarness.ico"
 !insertmacro MUI_PAGE_WELCOME
@@ -70,7 +73,15 @@ Section
  Abort
  installed:
  WriteUninstaller "$INSTDIR\Uninstall.exe"
- StrCmp $INSTDIR "$LOCALAPPDATA\NovelHarness" 0 skip
+ ReadRegStr $3 HKCU "${NH_KEY}" "InstallLocation"
+ StrCmp $3 $INSTDIR register
+ StrCmp $INSTDIR "$LOCALAPPDATA\NovelHarness" register
+ ${GetParameters} $0
+ ClearErrors
+ ${GetOptions} $0 "/REGISTER" $1
+ IfErrors skip
+ register:
+ WriteRegStr HKCU "${NH_KEY}" "InstallLocation" "$INSTDIR"
  CreateShortcut "$SMPROGRAMS\NovelHarness.lnk" "$INSTDIR\bin\NovelHarness.exe"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NovelHarness" "DisplayName" "NovelHarness"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NovelHarness" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -83,7 +94,8 @@ SectionEnd
 Section "Uninstall"
  IfFileExists "$INSTDIR\bin\NovelHarness.exe" 0 +2
  RMDir /r "$INSTDIR\bin"
- StrCmp $INSTDIR "$LOCALAPPDATA\NovelHarness" 0 +3
+ ReadRegStr $3 HKCU "${NH_KEY}" "InstallLocation"
+ StrCmp $3 $INSTDIR 0 +3
  Delete "$SMPROGRAMS\NovelHarness.lnk"
  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NovelHarness"
  Delete "$INSTDIR\Uninstall.exe"

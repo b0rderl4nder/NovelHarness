@@ -1027,7 +1027,7 @@ try {
         },
       });
       await authorComposer.fill(specialTask.marker);
-      await page.getByText('更多写作', { exact: true }).click();
+      await page.getByRole('button', { name: '写作工具', exact: true }).click();
       await page.getByRole('button', { name: button, exact: true }).click();
       await waitFor(() => specialTask.completedSteps === 2, 'native ' + key + ' template tool loop');
       await activity.filter({ hasText: 'AI 已结束' }).waitFor();

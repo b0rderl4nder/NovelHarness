@@ -87,9 +87,9 @@ export async function verifyBorrowedWorkflow({ page, context, origin, book, mode
   });
   await page.getByRole('button', { name: '创作助手', exact: true }).click();
   await composer.fill(continuity.marker);
-  await page.getByRole('button', { name: '返回书稿', exact: true }).click();
-  await page.getByText('更多写作', { exact: true }).click();
+  await page.getByRole('button', { name: '写作工具', exact: true }).click();
   await page.getByRole('button', { name: '检查前后矛盾', exact: true }).click();
+  await page.getByRole('button', { name: '返回书稿', exact: true }).click();
   await waitFor(() => continuity.completedSteps === 2, 'native continuity review reads both formal sources');
   await activity.filter({ hasText: 'AI 已结束' }).waitFor();
   for (const doc of [first, second, ...protectedFiles])

@@ -128,12 +128,7 @@ export async function verifyManuscriptSpace({ page, client, api, path, root, wai
     await picker.press('Space');
     assert.equal(await directory.count(), 0);
     await waitEditor(editor, original.text);
-    const shortcuts = page.locator('.novel-author-shortcuts');
-    if (
-      (await shortcuts.locator(':scope > summary').isVisible()) &&
-      (await shortcuts.evaluate((e) => e.open))
-    )
-      await shortcuts.locator(':scope > summary').click();
+    assert.equal(await page.getByRole('button', { name: '写作工具', exact: true }).count(), 0);
     await page.getByRole('button', { name: '正文', exact: true }).focus();
     const space = await measure();
     assert.ok(

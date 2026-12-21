@@ -1415,19 +1415,6 @@ fieldset.novel-canon-detail {
   margin: 10px 0;
   font-size: 13px;
 }
-.novel-more-writing {
-  min-width: 0;
-}
-.novel-more-writing[open] {
-  flex-basis: 100%;
-}
-.novel-more-writing summary {
-  cursor: pointer;
-  padding: 8px 12px;
-}
-.novel-more-writing button {
-  margin: 4px 8px 4px 0;
-}
 .novel-writing-basis p,
 .novel-writing-basis li {
   white-space: pre-wrap;
@@ -1488,7 +1475,7 @@ fieldset.novel-canon-detail {
   cursor: pointer;
   padding: 8px 0;
 }
-.novel-manuscript :is(.novel-reading-export, .novel-more-writing) > summary {
+.novel-manuscript .novel-reading-export > summary {
   min-height: 40px;
   padding: 8px 12px;
   border: 1px solid var(--novel-control-border, var(--ms-border));

@@ -174,6 +174,7 @@ export async function verifyNovelStudio({ page, context, origin, model, root, wa
   const sessionId = await page
     .locator('[data-conversation-session]')
     .getAttribute('data-conversation-session');
+  await page.getByRole('button', { name: '写作工具', exact: true }).click();
   await page.getByRole('button', { name: '写作', exact: true }).click();
   await waitFor(
     () => write.holds.some((hold) => hold.stage === 'tool-arguments'),

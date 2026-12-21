@@ -8,7 +8,6 @@ import { installHostCompatibility } from './host-compat.mjs';
 import { initializeNovelStorage } from './storage.mjs';
 import { installNovelClientBase } from './client-base.mjs';
 import { configureNovelProfile, NOVEL_PROFILE } from './profile.mjs';
-import { installStagingManagementGuard } from './staging-management.mjs';
 import { prepareEngine } from './writing-engine.mjs';
 import { installPreStepCompatibility } from '../../scripts/prepare-pre-step-compat.mjs';
 import { checkDesktopEnvironment, hostEnvironment } from './workbench-environment.mjs';
@@ -17,7 +16,6 @@ export async function startOfficialNovel({
   sqlite,
   home,
   fixtureEndpoint,
-  purgeMode: requestedMode,
   staging = false,
   production = false,
   anonymous = false,
@@ -37,10 +35,6 @@ export async function startOfficialNovel({
   const checked = desktop ? await checkDesktopEnvironment(process.cwd()) : undefined;
   if (desktop) dataRoot = resolve(checked.env.DSH_HOME, '..');
   let sharedAudience;
-  assert(
-    requestedMode === undefined || ['enabled', 'disabled', 'removed'].includes(requestedMode),
-    'Invalid isolated plugin lifecycle state.',
-  );
   const allowed = resolve(dataRoot ?? 'data/official-validation/integration');
   const rel = relative(allowed, resolve(home));
   assert(rel && !rel.startsWith('..') && !isAbsolute(rel));
@@ -117,7 +111,6 @@ export async function startOfficialNovel({
     LOCALAPPDATA: join(home, 'user/AppData/Local'),
     NOVEL_STAGE_MANAGEMENT_LOCK: staging || production || anonymous || shared ? 'preparing' : '',
   });
-  await installStagingManagementGuard();
   // This laboratory never accepts real provider credentials or remote model
   // endpoints. An end-to-end tool-loop test must use a loopback fixture.
   if (fixtureEndpoint) {
@@ -132,41 +125,14 @@ export async function startOfficialNovel({
   // Prepared multi-tenant installations share a read-only DSH tree. A visitor
   // must never change that tree or select an engine for another visitor.
   const engine =
-    !installationPrepared && (production || staging || fixtureEndpoint) && !requestedMode
+    !installationPrepared && (production || staging || fixtureEndpoint)
       ? await prepareEngine(home, desktop ? resolve('../plugins/n-writing') : undefined)
       : null;
-  const core = await import(pathToFileURL(join(modules, 'dsh-purge/lib/core.js')));
-  const targets = Object.values(core.targetFiles(process.env.DSH_BASE)).flat().filter(Boolean);
-  for (const path of targets) {
-    const p = relative(resolve('cloud/official'), resolve(path)),
-      h = relative(resolve(home), resolve(path));
-    assert(
-      (!p.startsWith('..') && !isAbsolute(p)) || (!h.startsWith('..') && !isAbsolute(h)),
-      'Patch target escapes isolated installation.',
-    );
-  }
   if (!installationPrepared) {
-    assert.equal((await core.revertAll(process.env.DSH_BASE)).errors.length, 0);
     await installHostCompatibility();
     await installNovelClientBase({ desktop });
   }
-  const {
-    profile,
-    bundle,
-    mode: purgeMode,
-  } = await configureNovelProfile({
-    home,
-    modules,
-    requestedMode: engine?.mode ?? requestedMode,
-    dataRoot,
-    desktop,
-  });
-  let patches = [];
-  if (purgeMode !== 'removed' && !installationPrepared) {
-    const backup = await core.backupAll(process.env.DSH_BASE);
-    assert.equal(backup.errors.length, 0, 'Plugin backup failed: ' + JSON.stringify(backup.errors));
-    patches = await core.applyPatches(process.env.DSH_BASE);
-  }
+  const { profile, bundle } = await configureNovelProfile({ home, modules, dataRoot, desktop });
   if (!installationPrepared) await installPreStepCompatibility();
   const storage = await initializeNovelStorage(sqlite, { dataRoot });
   const file = (name) => JSON.stringify(pathToFileURL(resolve('cloud/official/novel', name + '.mjs')).href);
@@ -249,7 +215,7 @@ export async function startOfficialNovel({
       '    defaultDirectory: /workspace',
       '- id: sandbox-policy',
       '  config:',
-      purgeMode === 'removed' ? '    mode: workspace-write' : '    mode: danger-full-access',
+      '    mode: workspace-write',
       '    workspaceRoot: /workspace',
       '- id: session-controller',
       '  config:',
@@ -268,12 +234,7 @@ export async function startOfficialNovel({
   );
   if (staging || production || anonymous || shared) process.env.NOVEL_STAGE_MANAGEMENT_LOCK = 'locked';
   const { runProfile } = await import(pathToFileURL(join(modules, '@deepseek-ai/dsh/lib/profile-boot.js')));
-  // Import third-party plugin code only AFTER private env setup and management
-  // guards; early static imports would cache its unguarded management modules.
-  const configureHost =
-    purgeMode === 'removed'
-      ? (ctx) => engine?.install(ctx)
-      : (await import('./purge-authoring.mjs')).installAuthoringBoundary;
+  const configureHost = (ctx) => engine?.install(ctx);
   const log = console.log;
   console.log = (...args) => {
     if (!String(args[0]).startsWith('dsh web:')) log(...args);
@@ -287,7 +248,7 @@ export async function startOfficialNovel({
       args: ['--host', '127.0.0.1', '--port', '0', '--no-open'],
     });
     if (staging || production || anonymous || shared) process.env.NOVEL_STAGE_MANAGEMENT_LOCK = 'locked';
-    await engine?.ready(purgeMode);
+    await engine?.ready();
     if (checked) {
       for (const [key, value] of Object.entries(checked.env)) {
         assert(process.env[key] === value, '工作台环境发生变化，请检查 ' + key);
@@ -298,7 +259,7 @@ export async function startOfficialNovel({
       environmentId: checked?.environmentId,
       engine,
       storage,
-      patches,
+      patches: [],
       profile,
       staging,
       production,

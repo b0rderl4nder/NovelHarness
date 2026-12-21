@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runCompatiblePreStep, repairLegacyPreStepArtifact } from '../official/novel/pre-step-compat.mjs';
-import { installRegionGate } from '../official/node_modules/dsh-purge/lib/net-scope.js';
 
 function recordingSession() {
   return {
@@ -13,16 +12,9 @@ function recordingSession() {
     },
   };
 }
-test('original purge pre-step denial uses one owned step with a native head and no model continuation', async () => {
+test('legacy pre-step denial uses one owned step with a native head and no model continuation', async () => {
   const session = recordingSession(),
     original = session.append;
-  const hooks = new Map();
-  installRegionGate({
-    on(name, hook) {
-      hooks.set(name, hook);
-      return () => {};
-    },
-  });
   let handled = 0;
   const user = {
     role: 'user',
@@ -33,10 +25,13 @@ test('original purge pre-step denial uses one owned step with a native head and 
   const decision = await runCompatiblePreStep(
     session,
     { turn: 1, step: 1 },
-    () =>
-      hooks.get('agent/pre-step')({ agent: { session }, turn: 1, step: 1, messages: [user] }, () => {
-        throw new Error('Unexpected network/provider path.');
-      }),
+    () => {
+      const pos={turn:1,step:1};
+      session.append('user/message',user);
+      session.append('step/start',pos);
+      session.append('assistant/message',{...pos,message:{role:'assistant'}});
+      session.append('step/end',pos);
+    },
     (append) =>
       append(
         'system/message',

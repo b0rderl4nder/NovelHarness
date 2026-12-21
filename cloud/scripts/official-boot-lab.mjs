@@ -46,8 +46,8 @@ try {
     (section) => section.name.startsWith('dsh-purge') && section.text,
   );
   report.purgeStatusToolRegistered = !!app.ctx.get('tools').get('purge_status');
-  assert(report.purgePromptAssembled);
-  assert(report.purgeStatusToolRegistered);
+  assert(!report.purgePromptAssembled);
+  assert(!report.purgeStatusToolRegistered);
   assert(report.origin);
   report.unauthenticatedIndexStatus = (await fetch(report.origin)).status;
   report.unauthenticatedPluginStatus = (await fetch(report.origin + '/dsh-purge/status')).status;
@@ -86,20 +86,7 @@ try {
   if (await introduction.count()) await introduction.first().click();
   const later = page.getByRole('button', { name: /^(稍后配置|Set up later)$/i });
   if (await later.count()) await later.first().click();
-  // Only the harmless Clean UI; never authorize or run a drill/attack.
-  const launcher = page.getByRole('button', { name: /dsh-purge/i }).first();
-  await launcher.waitFor({ timeout: 10000 });
-  await launcher.click();
-  await page
-    .getByText(/清洗|Clean/, { exact: true })
-    .first()
-    .waitFor({ timeout: 10000 });
-  const status = await context.request.get(report.origin + '/dsh-purge/status');
-  assert.equal(status.status(), 200);
-  const payload = await status.json();
-  assert.equal(payload.plugin_version, '1.1.82');
-  assert.equal(resolve(payload.ai_base), resolve(process.env.DSH_BASE));
-  report.pluginStatusVerified = true;
+  assert.equal(await page.getByTestId('dsh-purge-launch').count(),0);
   report.defaultWorkspaceUsable = app.ctx.get('workspaceRegistry').list().length > 0;
   assert(report.defaultWorkspaceUsable);
   await page.screenshot({ path: join(lab, 'official-plugin-desktop.png') });

@@ -42,7 +42,9 @@ export async function prepareEngine(home, dir = resolve('data/author-modules')) 
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
-  const valid = (key) => ['purge', 'n', 'none'].includes(key);
+  const valid = (key) => ['n', 'none'].includes(key);
+  if (state?.active === 'purge') state.active = 'none';
+  if (state?.next === 'purge') state.next = 'none';
   if (state && (!valid(state.active) || !valid(state.next))) throw Error('写作插件记录无效');
   let files,
     problem = '';
@@ -51,7 +53,7 @@ export async function prepareEngine(home, dir = resolve('data/author-modules')) 
   } catch (e) {
     problem = e.code === 'ENOENT' ? '未安装个人版组件' : '组件校验失败';
   }
-  let selected = state?.next;
+  let selected = state?.next ?? 'none';
   // Consume a pending selection once. Failed boot automatically goes back on restart.
   if (state && state.next !== state.active) await write({ ...state, next: state.active });
   let budget, classifySource;
@@ -64,7 +66,7 @@ export async function prepareEngine(home, dir = resolve('data/author-modules')) 
       classifySource = files['armor-rules.js'];
     } catch {
       problem = problem || '组件未能初始化';
-      selected = state.active === 'purge' ? 'purge' : 'none';
+      selected = 'none';
     }
   }
   let active,
@@ -74,7 +76,6 @@ export async function prepareEngine(home, dir = resolve('data/author-modules')) 
     return { active, next, problem, managed: true };
   }
   return {
-    mode: selected === undefined ? undefined : selected === 'purge' ? 'enabled' : 'removed',
     classifySource,
     install(ctx) {
       if (!budget) return;
@@ -88,8 +89,8 @@ export async function prepareEngine(home, dir = resolve('data/author-modules')) 
         { global: true },
       );
     },
-    async ready(mode) {
-      active = next = selected ?? (mode === 'enabled' ? 'purge' : 'none');
+    async ready() {
+      active = next = selected;
       if (state) await write({ active, next });
     },
     status,

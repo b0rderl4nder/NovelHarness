@@ -223,8 +223,8 @@ try {
       {
         name: 'dsh-profile-web',
         private: true,
-        dependencies: { 'dsh-purge': '1.1.82' },
-        dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-purge'] } },
+        dependencies: {},
+        dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
       },
       null,
       2,
@@ -235,14 +235,6 @@ try {
   await writeFile(
     join(profile, 'cordis.patch.yml'),
     [
-      '- insert:',
-      '    - id: dsh-purge',
-      '      name: dsh-purge',
-      '      inject: [systemPrompt, tools]',
-      '      config:',
-      '        enabled: true',
-      '        autoApplyOnStart: false',
-      '        autoUpdateOnStart: false',
       '- id: session-persistence-jsonl',
       '  config:',
       `    root: ${JSON.stringify(join(home, 'sessions'))}`,
@@ -264,12 +256,6 @@ try {
   assert.equal(version.code, 0, version.err);
   assert.match(version.out, /0\.2\.1-rc\.2/);
   report.officialVersion = '0.2.1-rc.2';
-  const patchResult = await child(resolve('cloud/scripts/official-patch-lab.mjs'));
-  await writeFile(join(lab, 'patch-diagnostics.log'), patchResult.out + '\n' + patchResult.err, {
-    mode: 0o600,
-  });
-  assert.equal(patchResult.code, 0, 'Isolated patch probe failed; see private diagnostics.');
-  report.patches = JSON.parse(await readFile(join(lab, 'patch-report.json'), 'utf8'));
   await writeFile(join(lab, 'session-report.json'), JSON.stringify({ complete: false, pending: true }));
   const sessions = await child(resolve('cloud/scripts/official-session-lab.mjs'), [], 90000);
   await writeFile(join(lab, 'session-diagnostics.log'), sessions.out + '\n' + sessions.err, { mode: 0o600 });
@@ -313,16 +299,6 @@ try {
     JSON.stringify(
       {
         ...report,
-        patches: report.patches && {
-          ...report.patches,
-          rows: undefined,
-          statuses: Object.fromEntries(
-            [...new Set(report.patches.rows.map((row) => row.status))].map((status) => [
-              status,
-              report.patches.rows.filter((row) => row.status === status).length,
-            ]),
-          ),
-        },
       },
       null,
       2,

@@ -2,7 +2,6 @@
 // path admission assumes every cwd is a physical host path. /workspace and /tmp
 // resolves through the registered SQLite provider. A web operator does not gain
 // an implicit Windows directory-creation/opener capability from this migration.
-// Apply this BEFORE dsh-purge's backup/apply, so Restore preserves novel support.
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -229,7 +228,7 @@ export async function installHostCompatibility() {
     if (source.split(before).length !== 2) throw new Error('Official directory boundary seam changed.');
     await writeFile(file, marker + '\n' + source.replace(before, after));
   }
-  // Use the native pre-plugin host initializer, not a second dsh-purge profile
+  // Use the native pre-plugin host initializer, not a second profile
   // entry or a renamed plugin (upstream patch names are assertions, not aliases).
   // The optional callback is supplied only by this isolated host composition.
   const bootFile = join(moduleRoot, 'dsh/lib/profile-boot-C14i-8IN.js');

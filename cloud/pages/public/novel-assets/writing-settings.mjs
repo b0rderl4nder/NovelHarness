@@ -1,6 +1,5 @@
-const labels = { purge: 'DSH Purge', n: '无限 N 代 · 写作组件', none: '关闭扩展' };
+const labels = { n: '无限 N 代 · 写作组件', none: '原生助手' };
 const descriptions = {
-  purge: '沿用 Purge 的规则和个人配置。',
   n: '提示可能的拒答和截断。DeepSeek 未指定输出预算时，上限设为 32,768 token。长回复可能增加费用。',
   none: '保留原生助手、书稿和插图工具。',
 };

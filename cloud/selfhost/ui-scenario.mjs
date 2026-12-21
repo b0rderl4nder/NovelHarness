@@ -265,6 +265,38 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     const box = await editor.boundingBox();
     assert(box && box.width > Math.min(width - 60, 240), 'Writer became too narrow.');
     await shot('manuscript-' + width);
+    const reader = page.getByRole('dialog', { name: '书友共讨' });
+    await page.getByRole('button', { name: '书友共讨', exact: true }).click();
+    await expect(reader).toBeVisible();
+    await expect(reader.getByRole('button', { name: '人物选择' })).toBeEnabled();
+    await overflow();
+    await shot('reader-' + width);
+    if (width === 1280) {
+      const target = '**/api/novels/' + book.id + '/reader-discussion';
+      const stub = async (route) => {
+        const input = route.request().postDataJSON();
+        assert.equal(input.path, 'chapters/00001.md');
+        assert(input.hash);
+        await route.fulfill({
+          contentType: 'application/x-ndjson',
+          body: [
+            { scope: { version: 'abc', characters: 90, first: 1, last: 1 } },
+            { text: '那封信让我一直惦记着。' },
+            { done: true },
+          ]
+            .map((row) => JSON.stringify(row) + '\n')
+            .join(''),
+        });
+      };
+      await page.route(target, stub);
+      await reader.getByRole('button', { name: '人物选择' }).click();
+      await expect(reader.getByText('那封信让我一直惦记着。')).toBeVisible();
+      await reader.getByRole('button', { name: '清空讨论' }).click();
+      await page.unroute(target, stub);
+    }
+    await reader.getByRole('button', { name: '关闭书友共讨' }).click();
+    await expect(reader).not.toBeVisible();
+    await waitEditor(editor, changed);
     if (width === 390) {
       await localOutline.click();
       await expect(outlineRegion).toContainText('来信约她去旧茶馆。');
@@ -291,10 +323,10 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await waitResponsiveLayout(page);
   await page.getByRole('button', { name: '创作助手', exact: true }).click();
-  await page.waitForFunction(() =>
-    [
-      ...document.querySelectorAll('[data-testid="dsh-purge-tab-chip"], [data-testid="dsh-purge-launch"]'),
-    ].some((element) => element.getBoundingClientRect().width > 0),
+  await expect(page.getByRole('complementary', { name: '创作助手对话', exact: true })).toBeVisible();
+  assert.equal(
+    await page.locator('[data-testid="dsh-purge-tab-chip"], [data-testid="dsh-purge-launch"]').count(),
+    0,
   );
   await shot('assistant-desktop');
   await overflow();
@@ -376,6 +408,11 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'hidden' });
   await shot('manuscript-light');
+  await page.getByRole('button', { name: '书友共讨', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: '书友共讨' })).toBeVisible();
+  await shot('reader-light');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '书友共讨' })).not.toBeVisible();
   await clickSidebarEntry(page, 'button', '设置');
   await settings.getByRole('button', { name: '通用设置', exact: true }).click();
   await settings.getByRole('button', { name: '深色', exact: true }).click();

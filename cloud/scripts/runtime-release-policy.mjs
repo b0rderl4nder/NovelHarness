@@ -14,7 +14,6 @@ export const PROMPT_RUNTIME_FILES = new Set([
   'worker/novel-role.mjs',
   'worker/legacy-default-prompts.mjs',
   'worker/prompt-templates.mjs',
-  'worker/purge-plugin.mjs',
   'worker/shared/writing-context.mjs',
   'worker/shared/writing-prompts.mjs',
 ]);

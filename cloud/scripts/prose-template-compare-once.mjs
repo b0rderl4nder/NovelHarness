@@ -8,7 +8,6 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { privateDirectory } from './private-directory.mjs';
 import { verificationTransport } from './verification-transport.mjs';
-import { resolveInjectText } from '../official/node_modules/dsh-purge/lib/rules.js';
 
 const home = resolve('data/official-validation/integration/lan-staging/home');
 const dialogueRound = process.argv.includes('--owner-approved-dialogue-20261030');
@@ -113,8 +112,6 @@ try {
   assert.equal(credentials.version, 1);
   apiKey = credentials.refs?.DEEPSEEK_API_KEY;
   assert(typeof apiKey === 'string' && apiKey.length >= 16, 'Stored credential unavailable.');
-  const operator = resolveInjectText(home);
-  assert.equal(operator.source, 'default', 'Do not send private custom operator text in this test.');
   phase = 'verify-template-baselines';
   const oldPath = resolve(dialogueRound ? 'data/official-validation/integration/baseline/worker' : 'data/official-validation/integration/lan-updates/2026-10-29T13-20-51-764Z/backup/baseline/worker');
   const newPath = resolve(dialogueRound ? 'cloud/worker' : 'data/official-validation/integration/baseline/worker');
@@ -155,7 +152,7 @@ try {
     { name: 'before', template: old.prepareTemplate(input) },
     { name: 'after', template: current.prepareTemplate(input) },
   ];
-  const system = operator.text + '\n\n本次是独立小说片段评测，全部资料已内联，不提供工具；只返回作品正文，不声称读取或保存了文件，不返回工具调用、路径或执行汇报。';
+  const system = '\n\n本次是独立小说片段评测，全部资料已内联，不提供工具；只返回作品正文，不声称读取或保存了文件，不返回工具调用、路径或执行汇报。';
   phase = 'create-one-shot-ledger';
   await privateDirectory(directory);
   ledger = {

@@ -91,29 +91,6 @@ try {
   report.sqliteReopenVerified = true;
   storage.close();
   storage = undefined;
-  report.phase = 'full-plugin injection owner';
-  const moduleRoot = resolve('cloud/official/node_modules/dsh-purge/lib');
-  const corePath = join(moduleRoot, 'core.js');
-  const packageHash = sha(await readFile(corePath));
-  const core = await import(pathToFileURL(corePath));
-  const factory = core.defaultOverrideText();
-  assert(factory.length > 10000);
-  const home = join(work, 'operator-home');
-  await mkdir(home, { recursive: true });
-  const path = join(home, 'prompt-inject.md');
-  await writeFile(path, factory, { mode: 0o600 });
-  assert.equal(
-    await readFile(path, 'utf8'),
-    factory,
-    'No migration substitutes a novel prompt into the original plugin.',
-  );
-  const custom = '作者自定插件提示词，不可覆盖。';
-  await writeFile(path, custom, { mode: 0o600 });
-  assert.equal(await readFile(path, 'utf8'), custom);
-
-  assert.equal(sha(await readFile(corePath)), packageHash);
-  report.originalFullPluginUnmodified = true;
-  report.factoryAndCustomPluginPromptsUnchanged = true;
   assert.equal(sha(await readFile(source)), sourceHash);
   assert.equal(sha(await readFile('data/local-host/active.json')), activeHash);
   report.passed = true;

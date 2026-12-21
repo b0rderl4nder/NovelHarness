@@ -1,3 +1,4 @@
+import { createDiscussion } from './reader-discussion.mjs';
 // Isolated unified product entry. Reuses the current Pages/PIN/editor owners;
 // an official native Connection cookie remains the upstream authentication.
 import assert from 'node:assert/strict';
@@ -257,6 +258,11 @@ export async function startNovelWeb(
   };
   const authenticated = (request) =>
     !('rejection' in app.ctx.get('connection').admit({ headers: nativeHeaders(request) }));
+  const discuss = createDiscussion(
+    app.ctx,
+    (book) => makeDocumentService(app.storage.fs, app.storage.db, book),
+    boundedBody,
+  );
   async function nativeFetch(request) {
     const url = new URL(request.url);
     mark('native', url.pathname);
@@ -311,6 +317,8 @@ export async function startNovelWeb(
       return url.pathname === '/'
         ? new Response(null, { status: 302, headers: { location: '/login', 'cache-control': 'no-store' } })
         : json({ error: '请先登录。' }, 401);
+    const readerBook = /^\/api\/novels\/(b-[a-f0-9]{32})\/reader-discussion$/.exec(url.pathname)?.[1];
+    if (readerBook) return discuss(request, readerBook);
     if (url.pathname === '/api/writing-engine' || url.pathname === '/api/writing-engine/review.mjs') {
       if (!app.engine) return json({ managed: false }, 404);
       if (url.pathname.endsWith('.mjs')) {
@@ -323,7 +331,7 @@ export async function startNovelWeb(
           },
         });
       }
-      if (request.method === 'GET') return json(app.engine.status());
+      if (request.method === 'GET') return json({ ...app.engine.status(), readerBusy: discuss.busy() });
       if (request.method !== 'PUT') return json({}, 405);
       if (
         !request.headers.get('content-type')?.startsWith('application/json') ||
@@ -536,25 +544,7 @@ export async function startNovelWeb(
         );
       }
     }
-    if (
-      anonymous &&
-      /^\/dsh-purge\/(skills?|rules|update|apply|revert|uninstall|restart|drill-grant)(\/|$)/.test(
-        url.pathname,
-      )
-    )
-      return json(
-        { ok: false, error: '访客可编辑自己的插件提示词；宿主安装、规则文件与更新由部署者维护。' },
-        403,
-      );
-    if (
-      (staging || production || anonymous || shared) &&
-      /^\/dsh-purge\/(apply|revert|uninstall|restart|update|drill-grant)(\/|$)/.test(url.pathname) &&
-      request.method !== 'GET'
-    )
-      return json(
-        { ok: false, error: '局域网验收版暂不执行宿主安装、恢复、卸载或重启；正式服务未改变。' },
-        409,
-      );
+    if (/^\/dsh-purge(?:\/|$)/.test(url.pathname)) return json({ error: '此插件已移除。' }, 410);
     if (url.pathname === '/api/workspace/file') {
       const path = url.searchParams.get('path');
       if (

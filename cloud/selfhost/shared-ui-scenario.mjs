@@ -42,6 +42,28 @@ export async function verifySharedUi(browser) {
       },
     );
     await page.goto(app.origin + '/login');
+    await page.getByRole('heading', { name: '欢迎回来' }).waitFor();
+    for (const [width, height] of [
+      [1246, 802],
+      [390, 844],
+      [320, 480],
+      [680, 350],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const card = await page.locator('.auth-card').boundingBox();
+      assert.ok(
+        card.width <= 440 && Math.abs(card.x * 2 + card.width - width) < 2,
+        'Keep the login card centered and compact',
+      );
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    await page.getByRole('button', { name: '忘记 PIN？' }).click();
+    await expect(page.locator('#login-form')).toBeHidden();
+    await page.locator('#recovery-key').fill('fixture-only');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#recovery-key')).toHaveValue('');
+    await expect(page.locator('#pin')).toBeFocused();
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.getByLabel('登录 PIN', { exact: true }).fill('864209');
     await page.locator('#login-form button[type=submit]').click();
     await page.locator('.novel-native-frame').waitFor({ timeout: 45000 });

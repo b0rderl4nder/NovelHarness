@@ -63,7 +63,7 @@ export async function verifyAuthUI(browser, root) {
         }
         return json({ error: 'Unexpected fixture API.' }, 404);
       }
-      if (path === '/novels/') {
+      if (req.url === '/?view=library') {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end('<h1>Fixture library</h1>');
         return;

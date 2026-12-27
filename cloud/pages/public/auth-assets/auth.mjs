@@ -126,6 +126,23 @@ wireForm('pin-form', '/api/auth/pin', async () => {
   message('PIN 已保存，书稿、对话与模型配置未改动。');
   await load();
 });
+const recoveryToggle = $('recovery-toggle');
+function switchRecovery(open) {
+  if (busy || !recoveryToggle || recoveryToggle.hidden) return;
+  maskPasswords();
+  message('');
+  $('recovery').hidden = !open;
+  $('login-form').hidden = open;
+  $('auth-heading').textContent = open ? '重设 PIN' : '欢迎回来';
+  recoveryToggle.textContent = open ? '返回登录' : '忘记 PIN？';
+  recoveryToggle.setAttribute('aria-expanded', String(open));
+  $(open ? 'login-form' : 'recovery-form').reset();
+  $(open ? 'recovery-key' : 'pin').focus({ preventScroll: true });
+}
+recoveryToggle?.addEventListener('click', () => switchRecovery($('recovery').hidden));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('recovery')?.hidden === false) switchRecovery(false);
+});
 async function load(afterVerification = false) {
   const state = !afterVerification && initialState ? initialState : await api('/api/auth/pin');
   initialState = undefined;
@@ -145,9 +162,13 @@ async function load(afterVerification = false) {
       if (step.dataset.step === (setup ? 'pin' : 'verify')) step.setAttribute('aria-current', 'step');
       else step.removeAttribute('aria-current');
     }
-    $('recovery').hidden = !state.configured;
+    $('recovery-toggle').hidden = !state.configured;
+    $('recovery').hidden = true;
     if (afterVerification) message('身份已验证，请设置 PIN。');
-    requestAnimationFrame(() => $(state.configured ? 'pin' : setup ? 'setup-pin' : 'bootstrap-key').focus());
+    if (matchMedia('(hover: hover) and (pointer: fine)').matches)
+      requestAnimationFrame(() =>
+        $(state.configured ? 'pin' : setup ? 'setup-pin' : 'bootstrap-key').focus(),
+      );
     if (afterVerification && !state.authenticated)
       throw new Error(
         state.configured

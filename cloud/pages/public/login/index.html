@@ -10,21 +10,101 @@
 </head>
 <body data-page="login">
 <main class="auth-card">
-  <p class="eyebrow">小说工作台</p>
-  <h1 id="auth-heading">进入创作</h1>
+  <header class="cover">
+    <svg class="landscape" viewBox="0 0 432 182" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="sky" x2="0" y2="1">
+          <stop stop-color="#111d42"/><stop offset=".56" stop-color="#3a61ab"/>
+          <stop offset=".84" stop-color="#91bfff"/><stop offset="1" stop-color="#f8caa7"/>
+        </linearGradient>
+        <radialGradient id="glow">
+          <stop stop-color="#b3dcff" stop-opacity=".47"/><stop offset="1" stop-color="#93ccff" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="lake" x2="0" y2="1">
+          <stop stop-color="#517cb6"/><stop offset=".45" stop-color="#263e6c"/><stop offset="1" stop-color="#101b31"/>
+        </linearGradient>
+        <linearGradient id="mist" x2="0" y2="1">
+          <stop stop-color="#141c2a" stop-opacity="0"/><stop offset="1" stop-color="#141c2a"/>
+        </linearGradient>
+        <path id="pine" d="M0-40 -4-27 -2-28 -7-19 -4-20 -9-10 -5-12 -11-3 -1-5 -1 0 1 0 1-5 10-3 5-10 9-9 4-20 7-18 2-29 4-27Z"/>
+        <path id="spark" d="M0-5 1-1 4 0 1 1 0 5 -1 1 -4 0 -1-1Z"/>
+        <g id="trees">
+          <use href="#pine" transform="translate(0 2) scale(.8)"/>
+          <use href="#pine" transform="translate(10) scale(.45 .56)"/>
+          <use href="#pine" transform="translate(18 2) scale(.65 1.18)"/>
+          <use href="#pine" transform="translate(25) scale(.5 .72)"/>
+          <use href="#pine" transform="translate(32 2) scale(.65)"/>
+        </g>
+      </defs>
+      <path fill="url(#sky)" d="M0 0H432V131H0Z"/>
+      <circle fill="url(#glow)" cx="314" cy="61" r="91"/>
+      <g fill="#c0dcff">
+        <path d="M18 68h1v1h-1z M53 57h1v1h-1z M125 67h2v1h-2z M99 46h1v1h-1z M133 10h1v1h-1z M157 49h1v1h-1z M195 25h1v1h-1z M209 62h1v1h-1z M236 39h2v1h-2z M260 13h1v1h-1z M286 47h1v1h-1z M353 17h1v1h-1z M393 53h1v1h-1z M405 15h1v1h-1z M382 69h1v1h-1z M159 76h1v1h-1z M187 13h1v1h-1z M281 69h1v1h-1z M337 34h1v1h-1z"/>
+        <use href="#spark" transform="translate(229 58) scale(.74)"/>
+        <use href="#spark" transform="translate(365 43) scale(.66)"/>
+        <use href="#spark" transform="translate(78 69) scale(.5)"/>
+        <use href="#spark" transform="translate(266 33) scale(.45)"/>
+        <path d="M257 6 215 33 213 33Z" opacity=".75"/>
+      </g>
+      <path fill="#fff6d7" d="M317 42a18 18 0 1 0 17 24 17 17 0 0 1-17-24"/>
+      <path fill="#7197d0" d="M0 89l63 6 53-14 48 12 25-5 38 10 48-15 27 10 24-6 35 5 71-20v60H0Z"/>
+      <path fill="#3d6299" d="M0 57 29 68 60 69 96 85 120 88 147 99 170 100 216 111 255 101 277 104 318 95 347 96 392 79 432 74V130H0Z"/>
+      <path fill="#284775" d="M0 85 62 88 109 105 149 108 181 115 243 122 309 107 353 103 432 77V133H0Z"/>
+      <path fill="url(#lake)" d="M0 124H432V182H0Z"/>
+      <path stroke="#93c6f7" stroke-linecap="round" opacity=".68" d="M239 128h31m19-1h33m-48 4h38m-13 2h34m-51 4h24m5 1h6m-51 4h38m-15 4h52m-77 4h26m12 3h23m-60 5h42m-119-22h39m-63 8h31m12 6h40m-151 1h58"/>
+      <g fill="#162d51">
+        <path d="M0 94 96 109 149 123 206 128 149 132 0 132ZM432 94 362 111 326 122 276 126 432 130Z"/>
+        <use href="#trees" transform="translate(333 124) scale(.44 .38)"/>
+        <use href="#trees" transform="translate(350 120) scale(.77 .53)"/>
+        <use href="#trees" transform="translate(387 117) scale(.95 .78)"/>
+        <use href="#trees" transform="translate(83 120) scale(.67 .55)"/>
+        <use href="#trees" transform="translate(105 124) scale(.42 .35)"/>
+      </g>
+      <path fill="#12223c" d="M128 125v-10l9-8h15l8 8v11Z"/>
+      <path fill="#0d172e" d="m124 116 12-11h16l11 11h-18l-9-8-8 8Z"/>
+      <path fill="#ffda94" d="M131 116h3v5h-3zm5 0h3v5h-3zm11 2h4v4h-4zm6 0h3v4h-3z"/>
+      <path stroke="#ffc67c" d="M127 133h16m-8 3h16m-25 3h12m-6 4h13m-7 4h4" opacity=".75"/>
+      <g fill="#0e203b">
+        <path d="M0 108 80 122 111 130 66 138 0 145ZM432 107 390 123 368 134 315 142 432 152Z"/>
+        <use href="#trees" transform="translate(46 126) scale(1 .95)"/>
+        <use href="#trees" transform="translate(85 128) scale(.5)"/>
+        <use href="#trees" transform="translate(370 135) scale(1 1.15)"/>
+      </g>
+      <g fill="#0c1629">
+        <use href="#trees" transform="translate(-9 155) scale(1.65 2.2)"/>
+        <use href="#trees" transform="translate(35 149) scale(.92 1.17)"/>
+        <use href="#trees" transform="translate(387 158) scale(1.7 2.4)"/>
+        <path d="M0 130Q42 137 72 149T186 177L432 142V182H0Z"/>
+      </g>
+      <path fill="url(#mist)" d="M0 133H432V182H0Z"/>
+    </svg>
+    <div class="identity">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+        <path d="M16 10Q11 6 3 7v18q8-1 13 3 5-4 13-3V7q-8-1-13 3v18"/>
+        <path d="M7 12q3 0 5 1m-5 4q3 0 5 1m8-5q2-1 5-1m-5 6q2-1 5-1" stroke-linecap="round"/>
+      </svg>
+      NovelHarness
+    </div>
+  </header>
+
+  <div class="title-row">
+    <h1 id="auth-heading">进入创作</h1>
+    <button id="recovery-toggle" type="button" aria-controls="recovery" aria-expanded="false" hidden>忘记 PIN？</button>
+  </div>
   <p id="loading" role="status">正在检查登录状态…</p>
   <ol id="setup-steps" class="setup-steps" aria-label="首次设置进度" hidden>
     <li data-step="verify">1 · 验证身份</li>
     <li data-step="pin">2 · 设置 PIN</li>
   </ol>
   <form id="login-form" hidden>
-    <label for="pin">登录 PIN</label>
+    <label class="visually-hidden" for="pin">登录 PIN</label>
     <div class="password-field">
-      <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="current-password" required>
+      <svg class="lock" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+      <input id="pin" placeholder="输入登录 PIN" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="current-password" required>
       <button class="quiet reveal" type="button" data-reveal="pin" data-label="登录 PIN" aria-label="显示登录 PIN" aria-controls="pin" aria-pressed="false">显示</button>
     </div>
-    <button type="submit">进入书库</button>
-    <p class="hint">使用你设置的 PIN · 此设备保持登录 30 天</p>
+    <button type="submit">进入书库<svg fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+    <p class="hint"><svg fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>此设备保持登录 30 天</p>
   </form>
   <section id="bootstrap" hidden>
     <p>先验证部署口令，再设置你自己的 PIN。以后登录只需 PIN。</p>
@@ -61,8 +141,7 @@
       <button type="submit">设置 PIN 并进入书库</button>
     </form>
   </section>
-  <details id="recovery" hidden>
-    <summary>忘记 PIN？</summary>
+  <section id="recovery" hidden>
     <form id="recovery-form">
       <label for="recovery-key">部署恢复口令</label>
       <div class="password-field">
@@ -76,9 +155,8 @@
       <input id="reset-confirm" name="confirmPin" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" required>
       <button type="submit">重设 PIN 并登录</button>
     </form>
-  </details>
+  </section>
   <p id="message" role="status" aria-live="polite"></p>
-  <p class="hint footer-hint">PIN 保护你的书稿与模型额度。设置登录不需要重新配置 DeepSeek。</p>
   <noscript>请启用 JavaScript 完成安全登录。</noscript>
 </main>
 </body>

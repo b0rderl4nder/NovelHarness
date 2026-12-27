@@ -31,7 +31,10 @@ export function bookManagement(root, { client, setBusy, status, refresh, archive
     owner = token;
     panel.replaceChildren();
     panel.hidden = false;
-    const heading = element('h2', { delete: '删除整本书', restart: '重新开始', restore: '恢复小说' }[action]);
+    const heading = element(
+      'h2',
+      { delete: book.multiple ? '删除此稿' : '删除整本书', restart: '重新开始', restore: '恢复小说' }[action],
+    );
     heading.tabIndex = -1;
     const cancel = element('button', '取消');
     cancel.type = 'button';
@@ -51,7 +54,9 @@ export function bookManagement(root, { client, setBusy, status, refresh, archive
           action === 'restart'
             ? '旧书完整移入回收站，打开一本同名空白新书。只保留书名和全局 API 配置，不沿用旧正文、大纲、方向、记忆、设定、草稿、模板或聊天。'
             : action === 'delete'
-              ? '整本书移入回收站，可恢复。正文、设定、记忆、草稿和版本历史一并移动；原生聊天归档保留。不影响其他小说、PIN 或 API 配置。'
+              ? book.multiple
+                ? '仅将此稿移入回收站，对话归档保留。其他书稿不受影响。'
+                : '整本书移入回收站，可恢复。正文、设定、记忆、草稿和版本历史一并移动；原生聊天归档保留。不影响其他小说、PIN 或 API 配置。'
               : '恢复原书的所有文件。旧聊天仍在归档中，可主动打开；不会覆盖另一本书。',
         ),
         cancel,
@@ -72,7 +77,13 @@ export function bookManagement(root, { client, setBusy, status, refresh, archive
         );
       const confirm = element(
         'button',
-        action === 'restart' ? '确认重新开始' : action === 'delete' ? '确认删除整本书' : '确认恢复小说',
+        action === 'restart'
+          ? '确认重新开始'
+          : action === 'delete'
+            ? book.multiple
+              ? '确认删除此稿'
+              : '确认删除整本书'
+            : '确认恢复小说',
       );
       confirm.type = 'button';
       confirm.dataset.variant = action === 'restore' ? 'primary' : 'danger';
@@ -125,7 +136,9 @@ export function bookManagement(root, { client, setBusy, status, refresh, archive
               ? '小说已恢复。'
               : action === 'restart'
                 ? '已打开全新创作空间，旧书保留在回收站。'
-                : '整本书已移入回收站。') + warning,
+                : book.multiple
+                  ? '此稿已移入回收站。'
+                  : '整本书已移入回收站。') + warning,
           );
           if (action === 'restart' && !navigationHandled) await openBook(value.book);
         } catch (error) {

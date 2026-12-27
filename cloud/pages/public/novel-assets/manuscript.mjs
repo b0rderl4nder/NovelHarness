@@ -1975,6 +1975,7 @@ export function installManuscript(ctx, React, { navigation: appNavigation, creat
             panel === 'chapter' && document?.path?.startsWith('chapters/')
               ? h(ReaderPanel, {
                   key: document.path,
+                  onIdea: (prompt) => appNavigation.readerIdea(id, sessionId, prompt),
                   open: readerMode,
                   book: id,
                   path: document.path,

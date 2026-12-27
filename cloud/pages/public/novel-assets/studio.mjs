@@ -1,3 +1,10 @@
+import {
+  groupBooks,
+  activeManuscript,
+  manuscriptName,
+  rememberManuscript,
+  familyId,
+} from './manuscripts.mjs';
 import { assertBookSaved } from './draft-cache.mjs';
 import { IMPORT_LIMIT, makeBookBundle, writingPrompt } from './bundle.mjs';
 import { makeWorkspaceClient } from './workspace.mjs';
@@ -164,7 +171,7 @@ export function mountLibrary(
   function updatePresentation() {
     for (const card of cards.values()) {
       const heading = card.node.querySelector('h3');
-      heading.textContent = heading.title = decorateBook(card.book).title;
+      heading.textContent = heading.title = decorateBook(card.primary).title;
       renderActivity(card);
     }
     filterBooks();
@@ -174,7 +181,10 @@ export function mountLibrary(
     const term = ($('book-search')?.value ?? '').trim().toLocaleLowerCase();
     let visible = 0;
     for (const node of $('books').querySelectorAll('.book')) {
-      node.hidden = !node.querySelector('h3').textContent.toLocaleLowerCase().includes(term);
+      node.hidden = ![
+        node.querySelector('h3').textContent,
+        node.querySelector('.nh-shelf-family select')?.textContent ?? '',
+      ].some((value) => value.toLocaleLowerCase().includes(term));
       if (!node.hidden) visible++;
     }
     if ($('library-count')) $('library-count').textContent = visible + (trashView ? ' 本已删除' : ' 部作品');
@@ -257,7 +267,12 @@ export function mountLibrary(
     }
     $('books').replaceChildren();
     cards.clear();
-    for (const book of books) {
+    const groups = showDeleted ? books.map((book) => [book]) : groupBooks(books);
+    for (const group of groups) {
+      const book = activeManuscript(group),
+        primary = group[0],
+        multiple = group.length > 1 || familyId(book) !== book.id;
+
       const owner = root.ownerDocument ?? root,
         node = owner.createElement('article');
       node.className = 'book';
@@ -274,13 +289,34 @@ export function mountLibrary(
         title = owner.createElement('h3'),
         stats = owner.createElement('span'),
         actions = owner.createElement('div');
-      title.textContent = title.title = decorateBook(book).title;
+      title.textContent = title.title = decorateBook(primary).title;
       stats.className = 'book-stats';
       stats.hidden = true;
       info.append(title, stats);
       heading.append(cover, info);
       actions.className = 'actions';
-      node.append(heading, actions);
+      if (!trashView && group.length > 1) {
+        const wrap = owner.createElement('div'),
+          select = owner.createElement('select');
+        wrap.className = 'nh-shelf-family';
+        select.setAttribute('aria-label', '选择书稿');
+        for (const item of group) {
+          const option = owner.createElement('option');
+          option.value = item.id;
+          option.textContent = group.length + ' 稿 · ' + manuscriptName(item, decorateBook);
+          option.selected = item.id === book.id;
+          select.append(option);
+        }
+        select.addEventListener('change', async () => {
+          const next = group.find((item) => item.id === select.value);
+          select.value = book.id;
+          if (!next || busy) return;
+          rememberManuscript(next);
+          await refresh();
+        });
+        wrap.append(heading, select);
+        node.append(wrap, actions);
+      } else node.append(heading, actions);
       if (trashView) {
         const restore = owner.createElement('button');
         restore.type = 'button';
@@ -310,14 +346,14 @@ export function mountLibrary(
       const tools = owner.createElement('details');
       tools.className = 'book-tools';
       const summary = owner.createElement('summary');
-      summary.textContent = '管理作品';
+      summary.textContent = multiple ? '管理此稿' : '管理作品';
       const toolActions = owner.createElement('div');
       toolActions.className = 'book-tool-actions';
       tools.append(summary, toolActions);
       const backup = owner.createElement('button');
       backup.type = 'button';
       backup.className = 'backup-book quiet';
-      backup.textContent = '备份';
+      backup.textContent = multiple ? '备份此稿' : '备份';
       backup.addEventListener('click', () => backupBook(book));
       toolActions.append(backup);
       actions.append(enter, tools);
@@ -326,19 +362,20 @@ export function mountLibrary(
       activity.setAttribute('aria-label', '本书对话状态');
       activity.hidden = true;
       node.insertBefore(activity, actions);
-      const card = { book, node, activity, stats, stopping: null, error: '' };
+      const card = { book, primary, node, activity, stats, stopping: null, error: '' };
       cards.set(book.id, card);
       renderActivity(card);
       for (const [action, label] of [
         ['restart', '重新开始'],
-        ['delete', '删除整本书'],
+        ['delete', multiple ? '删除此稿' : '删除整本书'],
       ]) {
+        if (multiple && action === 'restart') continue;
         const button = owner.createElement('button');
         button.type = 'button';
         button.dataset.variant = action === 'delete' ? 'danger' : 'secondary';
         button.textContent = label;
         button.addEventListener('click', () => {
-          if (!busy) management.show({ ...book, title: decorateBook(book).title }, action, button);
+          if (!busy) management.show({ ...book, multiple, title: decorateBook(book).title }, action, button);
         });
         toolActions.append(button);
       }
@@ -414,7 +451,7 @@ export function mountLibrary(
       $('books').append(node);
     }
     filterBooks();
-    return books.length;
+    return groups.length;
   }
   async function backupBook(book) {
     if (busy) return;

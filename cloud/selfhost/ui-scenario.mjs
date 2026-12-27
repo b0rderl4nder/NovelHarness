@@ -323,6 +323,11 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
       await reader.getByRole('button', { name: '人物选择' }).click();
       await expect(reader.getByText('那封信让我一直惦记着。')).toBeVisible();
       const field = reader.getByRole('textbox', { name: '和书友聊聊' });
+      await reader.getByRole('button', { name: '交给助手' }).click();
+      await expect(page.locator('.novel-author-input')).toContainText('那封信让我一直惦记着。');
+      await button('书友共讨').click();
+      await reader.getByRole('button', { name: '交给助手' }).click();
+      await expect(reader.getByRole('alert')).toContainText('未发送');
       await field.fill('第二个问题');
       await button('创作对话').click();
       await expect(button('审稿')).toBeHidden();
@@ -530,7 +535,90 @@ export async function verifyWritingUi({ page, context, origin, book, prose }) {
     delete window.__originalViewport;
     window.dispatchEvent(new Event('resize'));
   });
+  await page.setViewportSize({ width: 1280, height: 850 });
+  const picker = page.getByRole('dialog', { name: '书稿与对话' });
+  const buttonIn = (root, name) => root.getByRole('button', { name, exact: true });
+  const create = async (name, goal) => {
+    await page.locator('.nh-new-chat').click();
+    await expect(buttonIn(picker, '空白新稿')).toHaveAttribute('aria-pressed', 'true');
+    await picker.getByLabel('新稿名称').fill(name);
+    if (goal) {
+      await buttonIn(picker, '借用素材').click();
+      const source = picker.getByLabel('素材来源');
+      if (await source.count()) await source.selectOption(book.id);
+      await buttonIn(picker, '背景与人物设定').click();
+      const text = picker.locator('textarea');
+      await expect(text).toHaveValue(/林遥/);
+      await text.fill('沿海小城，渡口与旧邮局。');
+      if (goal === '提炼') {
+        await buttonIn(picker, '请助手提炼').click();
+        await picker.getByLabel('提取要求').fill('只提炼港口');
+      }
+      await picker.locator('section').evaluate((node) => (node.scrollTop = node.scrollHeight));
+      await shot('borrow-' + goal);
+    } else {
+      await page.setViewportSize({ width: 320, height: 670 });
+      await overflow();
+      await shot('blank-manuscript');
+    }
+    const response = page.waitForResponse((res) => res.url().endsWith('/bootstrap'));
+    await picker.locator('button[type=submit]').click();
+    const result = await response;
+    assert.equal(result.status(), 200);
+    const child = (await result.json()).book;
+    assert.equal(child.manuscriptOf, book.id);
+    await expect(page.locator('.novel-ms-heading strong').first()).toHaveText(name, { timeout: 15000 });
+    await expect(page.locator('.nh-new-chat')).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 850 });
+    return child;
+  };
+  const doc = async (id, path) =>
+    (
+      await (
+        await context.request.get(origin + '/api/novels/' + id + '/document?path=' + encodeURIComponent(path))
+      ).json()
+    ).text;
+  const original = await doc(book.id, 'chapters/00001.md');
+  const blank = await create('远山');
+  assert.equal(await doc(blank.id, 'outline.json'), '[]');
+  assert(!(await doc(blank.id, 'setting.md')).includes('林遥'));
+  assert.equal(await doc(blank.id, 'seed.md'), '');
+  const before = await page.locator('.novel-author-input').getAttribute('data-session-id');
+  await page.locator('.nh-new-chat').click();
+  await buttonIn(picker, '继续当前稿').click();
+  await buttonIn(picker, '开始新对话').click();
+  await expect(picker).not.toBeVisible();
+  await expect(page.locator('.novel-author-input')).not.toHaveAttribute('data-session-id', before);
+  const borrowed = await create('另一座城', '沿用');
+  const copied = await doc(borrowed.id, 'setting.md');
+  assert(copied.includes('旧邮局') && !copied.includes('林遥'));
+  const distilled = await create('提炼试稿', '提炼');
+  await expect(page.locator('.novel-author-input')).toContainText('只提炼港口');
+  assert(!(await doc(distilled.id, 'setting.md')).includes('旧邮局'));
+  await page.locator('.nh-switch-manuscript').click();
+  await expect(picker.locator('.nh-draft-list button')).toHaveCount(4);
+  await shot('switch-manuscript');
+  await picker.locator('.nh-draft-list button').filter({ hasText: '原稿' }).click();
+  await expect(page.locator('.novel-ms-heading strong').first()).toHaveText('雨港来信');
+  assert.equal(await doc(book.id, 'chapters/00001.md'), original);
+  await clickSidebarEntry(page, 'link', '小说库');
+  await expect(page.locator('.book')).toHaveCount(3);
+  await expect(page.getByLabel('选择书稿')).toHaveValue(book.id);
+  await page.getByLabel('选择书稿').selectOption(borrowed.id);
+  await expect(page.locator('.book[data-book-id="' + borrowed.id + '"]')).toBeVisible();
+  await shot('manuscript-shelf');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByLabel('选择书稿')).toHaveValue(borrowed.id);
+  await page.getByRole('searchbox', { name: '搜索小说' }).fill('提炼试稿');
+  await expect(page.locator('.book:visible')).toHaveCount(1);
+  await page.getByRole('searchbox', { name: '搜索小说' }).fill('');
+  await page.getByLabel('选择书稿').selectOption(book.id);
+  await expect(page.locator('.book[data-book-id="' + book.id + '"]')).toBeVisible();
+  await page.locator('.book[data-book-id="' + book.id + '"] .open-book').click();
+  await expect(page.locator('.nh-switch-manuscript')).toBeVisible();
+
   return {
+    manuscripts: true,
     searched: true,
     managementCancel: true,
     saveVerified: true,

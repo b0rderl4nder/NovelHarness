@@ -1,3 +1,4 @@
+import { createManuscriptDialog, rememberManuscript, stageIdea } from './manuscripts.mjs';
 import { mountLibrary } from './studio.mjs';
 import { openNovel, bookPresentation } from './bridge-core.mjs';
 import { bindWorkspaceNavigator } from './workspace-navigation.mjs';
@@ -30,6 +31,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
   const anonymous = globalThis.document?.body?.dataset.novelAuth === 'anonymous';
   const TitleEditor = createTitleEditor(React);
   const Review = createReview(React, ctx);
+  const ManuscriptDialog = createManuscriptDialog(React);
   const AssistantSplitter = createAssistantSplitter(React);
   ctx.effect(() => bindVisibleViewport(), 'novel: original browser visual viewport');
   let modelLauncher;
@@ -63,6 +65,10 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     globalThis.history?.replaceState(globalThis.history.state, '', '/');
   };
   const navigation = {
+    readerIdea(bookId, sessionId, prompt) {
+      stageIdea(ctx, bookId, sessionId, prompt);
+      publish({ ideaRevision: view.revision + 1 });
+    },
     bindEditor(component) {
       Editor = component;
       publish({});
@@ -109,11 +115,11 @@ export function installApplication(ctx, React, { createPortal } = {}) {
       remember('account');
       history.replaceState(history.state, '', '/?view=account');
     },
-    async book(book) {
+    async book(book, { dialogue = false } = {}) {
       const revision = ++navigationRevision;
       // Default view belongs to this navigation intent, not to its potentially
       // late completion. Never close an assistant the author opened meanwhile.
-      publish({ assistant: false, request: null });
+      publish({ assistant: false, request: null, manuscripts: null });
       try {
         const result = await openNovel(ctx, {
           url: location.origin + '/?novel=' + book.id,
@@ -126,9 +132,11 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         // selected. Showing the last book first mounts/reads the wrong editor
         // and competes with the book the author is actually opening.
         ctx.layout.selectPanel(null);
-        publish({ area: 'book' });
+        rememberManuscript(book);
+        publish({ area: 'book', assistant: dialogue });
         remember('book');
         history.replaceState(history.state, '', '/');
+        return result;
       } catch (error) {
         if (revision !== navigationRevision || error.name === 'AbortError') return;
         navigation.library();
@@ -138,6 +146,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     session(book, id) {
       navigationRevision++;
       requireBookSession(ctx, book, id);
+      rememberManuscript(book);
       ctx.uiWorkspace.openSession(id);
       ctx.layout.selectPanel(null);
       publish({ assistant: true, request: null, area: 'book' });
@@ -228,7 +237,7 @@ export function installApplication(ctx, React, { createPortal } = {}) {
     const readerMode = !!bookId && state.assistant && !needsAnswer && readerSession === session.id;
     React.useEffect(() => {
       setReaderSession(null);
-    }, [session?.id]);
+    }, [session?.id, state.ideaRevision]);
     React.useEffect(() => {
       if (needsAnswer || !state.assistant) setReaderSession(null);
     }, [needsAnswer, state.assistant]);
@@ -266,6 +275,20 @@ export function installApplication(ctx, React, { createPortal } = {}) {
         bookId
           ? h('div', { className: 'novel-desk-heading-host', ref: setHeadingHost })
           : h('span', { className: 'novel-desk-label' }, '未关联作品'),
+        bookId
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'nh-switch-manuscript',
+                'aria-label': '切换书稿',
+                title: '切换书稿或新建对话',
+                onClick: () => publish({ manuscripts: { session: session.id, screen: 'switch' } }),
+              },
+              '书稿',
+              icon(React, 'down'),
+            )
+          : null,
         h(
           'button',
           {
@@ -340,6 +363,20 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                     ),
                   ),
                 ),
+                !readerMode
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'nh-new-chat',
+                        title: '新对话',
+                        'aria-label': '新对话',
+                        onClick: () => publish({ manuscripts: { session: session.id, screen: 'new' } }),
+                      },
+                      icon(React, 'plus'),
+                      h('span', null, '新对话'),
+                    )
+                  : null,
                 !readerMode && !needsAnswer
                   ? h('div', { className: 'nh-chat-tools', ref: setActionHost })
                   : null,
@@ -352,14 +389,14 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                         className: 'nh-clear-chat',
                         'aria-label': resetting ? '正在清空…' : '清空聊天',
                         title:
-                          '清空聊天。只重开当前聊天；正文、大纲、记忆、设定和草稿仍保留。彻底换故事请在书库选择重新开始。',
+                          '清空聊天。只重开当前聊天；正文、大纲、记忆、设定和草稿仍保留。另写一稿请选新对话。',
                         onClick: async () => {
                           const running = !!session.running || !!statuses.get(session.id)?.pendingInteraction;
                           if (
                             !globalThis.confirm(
                               running
-                                ? '停止当前生成并重开聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。要换掉旧故事，请在书库选择“重新开始”。'
-                                : '重开当前聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。要换掉旧故事，请在书库选择“重新开始”。',
+                                ? '停止当前生成并重开聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。另写一稿请选“新对话”。'
+                                : '重开当前聊天？只清对话，书内记忆、设定、草稿、大纲和正文仍可被AI读取。另写一稿请选“新对话”。',
                             )
                           )
                             return;
@@ -426,6 +463,36 @@ export function installApplication(ctx, React, { createPortal } = {}) {
             : null,
         ),
       ),
+      bookId && state.manuscripts?.session === session.id && state.area === 'book'
+        ? h(ManuscriptDialog, {
+            key: session.id,
+            id: bookId,
+            initial: state.manuscripts.screen,
+            decorate: (book) => bookPresentation(book, ctx.workspaces.list.getSnapshot()),
+            onClose: () => publish({ manuscripts: null }),
+            onOpen: async (book, dialogue, prompt) => {
+              const result = await navigation.book(book, { dialogue });
+              if (result && prompt) {
+                try {
+                  stageIdea(ctx, book.id, result.sessionId, prompt);
+                } catch (e) {
+                  setResetError('新稿已创建，提炼要求未放入输入框。' + e.message);
+                }
+              }
+            },
+            onContinue: async () => {
+              const workspace = ctx.workspaces.list.getSnapshot().items.find((w) => w.path === session.cwd);
+              if (!workspace) throw Error('当前书稿尚未就绪，请稍后再试。');
+              const signal = ctx.layout.beginNavigation();
+              const id = await ctx.sessions.create({ workspaceId: workspace.workspaceId });
+              signal.throwIfAborted();
+              if (id === session.id) throw Error('未能新开对话，原对话已保留。');
+              ctx.uiWorkspace.openSession(id);
+              setReaderSession(null);
+              navigation.dialogue();
+            },
+          })
+        : null,
     );
   }
   function NovelSidebar({ collapsed, settings, useSessions, useWorkspaces }) {
@@ -450,12 +517,11 @@ export function installApplication(ctx, React, { createPortal } = {}) {
           (Number(b.updatedAt) || Date.parse(b.updatedAt) || 0) -
           (Number(a.updatedAt) || Date.parse(a.updatedAt) || 0),
       );
-    const [error, setError] = React.useState('');
     const [visible, setVisible] = React.useState(30);
     const past = Object.values(catalog.byId).filter(
       (row) => row.cwd === current?.cwd && row.origin !== 'subagent' && archived.has(row.id),
     );
-    const title = (row) => conversationTitle(row.title);
+    const title = (row) => (row.blank ? '空白对话' : conversationTitle(row.title));
     return h(
       'aside',
       {
@@ -536,13 +602,10 @@ export function installApplication(ctx, React, { createPortal } = {}) {
                   'button',
                   {
                     type: 'button',
-                    onClick: async () => {
-                      try {
-                        await ctx.uiWorkspace.openWorkspace(workspace.workspaceId, () => {});
-                        navigation.dialogue();
-                      } catch (fault) {
-                        setError(fault.message);
-                      }
+                    onClick: () => {
+                      if (globalThis.matchMedia?.('(max-width: 1023px)').matches) ctx.layout.toggleSidebar();
+                      if (area !== 'book') navigation.manuscript();
+                      publish({ manuscripts: { session: current.id, screen: 'new' } });
                     },
                   },
                   icon(React, 'plus'),
@@ -607,7 +670,6 @@ export function installApplication(ctx, React, { createPortal } = {}) {
               : null,
           )
         : null,
-      error ? h('p', { role: 'alert' }, error) : null,
       h('div', { className: 'novel-studio-settings' }, settings),
       h(
         'a',

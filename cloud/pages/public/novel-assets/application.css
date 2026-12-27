@@ -3433,3 +3433,231 @@ html[data-novel-visible-viewport] .novel-author-input [data-question-key] > sect
   padding: 12px;
   border-radius: 10px;
 }
+
+.novel-desk .nh-manuscripts {
+  box-sizing: border-box;
+  width: min(490px, calc(100vw - 24px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--studio-hairline);
+  border-radius: 22px;
+  color: var(--studio-ink);
+  background: var(--studio-paper);
+  box-shadow: var(--studio-float);
+  font:
+    14px/1.55 system-ui,
+    sans-serif;
+}
+.novel-desk .nh-manuscripts button[aria-pressed='true'] {
+  color: var(--studio-accent);
+  border-color: currentColor;
+  background: var(--studio-tint);
+}
+.nh-manuscripts section {
+  scroll-padding-block: 16px;
+}
+.nh-manuscripts::backdrop {
+  background: #060c1980;
+  backdrop-filter: blur(4px);
+}
+.nh-manuscripts form {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82dvh, 760px);
+  margin: 0;
+}
+.nh-manuscripts :is(header, footer, .nh-draft-caption, .nh-draft-list button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nh-manuscripts :is(header, footer) {
+  padding: 12px 20px;
+  flex: none;
+}
+.nh-manuscripts header strong {
+  font-size: 18px;
+}
+.nh-manuscripts footer {
+  border-top: 1px solid var(--studio-hairline);
+}
+.nh-manuscripts section {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 20px 18px;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.nh-manuscripts :is(button, input, textarea, select),
+.nh-shelf-family select {
+  font: inherit;
+  color: inherit;
+  background: var(--novel-control-bg);
+  min-width: 0;
+  border: 1px solid var(--studio-hairline);
+  border-radius: 11px;
+  min-height: 40px;
+  padding: 7px 12px;
+  box-sizing: border-box;
+}
+.nh-manuscripts button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.nh-manuscripts button:hover:not(:disabled),
+.nh-manuscripts button:is([aria-pressed='true'], [aria-current='true']) {
+  background: var(--studio-tint);
+  color: var(--studio-accent);
+  border-color: currentColor;
+}
+.nh-manuscripts button:disabled:not([aria-current='true']) {
+  opacity: 0.55;
+  cursor: wait;
+}
+.nh-manuscripts button[data-main] {
+  background: var(--studio-accent);
+  color: var(--dsw-alias-label-primary-foreground);
+  margin-left: auto;
+  padding-inline: 18px;
+}
+.nh-manuscripts header button,
+.nh-manuscripts .nh-draft-caption button {
+  border-color: transparent;
+  background: none;
+}
+.nh-manuscripts :is(input, textarea, select) {
+  width: 100%;
+  display: block;
+  margin-top: 5px;
+  background: var(--dsw-alias-bg-base);
+}
+.nh-manuscripts textarea {
+  resize: vertical;
+  line-height: 1.7;
+}
+.nh-manuscripts p {
+  margin: 0;
+  color: var(--studio-muted);
+  overflow-wrap: anywhere;
+}
+.nh-manuscripts [role='alert'] {
+  color: var(--studio-ink);
+  border-left: 3px solid #dc7959;
+  padding-left: 10px;
+}
+.nh-draft-choices {
+  display: flex;
+  gap: 6px;
+}
+.nh-draft-choices button {
+  flex: 1;
+  padding-inline: 2px;
+}
+.nh-draft-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nh-draft-list {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.nh-draft-list span {
+  overflow-wrap: anywhere;
+  text-align: left;
+  flex: 1;
+}
+.nh-manuscripts :focus-visible,
+.nh-shelf-family select:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 1px;
+}
+.novel-library .nh-shelf-family {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+}
+.novel-library .nh-shelf-family .book-title-row {
+  display: contents;
+}
+.novel-library .nh-shelf-family .book-cover {
+  grid-row: span 2;
+}
+.novel-library .nh-shelf-family select {
+  grid-column: 2;
+  justify-self: start;
+}
+.novel-library .nh-shelf-family a:focus-visible h3 {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 1px;
+}
+.nh-shelf-family {
+  min-width: 0;
+}
+.nh-shelf-family select {
+  max-width: 100%;
+  padding: 3px 9px;
+  font-size: 13px;
+  min-height: 32px;
+  margin-top: 7px;
+  background: var(--studio-paper);
+}
+.nh-reader .nh-reader-pass {
+  margin-top: 8px;
+  color: var(--studio-accent);
+  background: var(--studio-tint);
+}
+.nh-chat-bar .nh-new-chat {
+  white-space: nowrap;
+  padding-inline: 9px;
+}
+@container dialogue (max-width:590px) {
+  .nh-chat-bar .nh-new-chat span {
+    display: none;
+  }
+  .nh-chat-bar .nh-new-chat {
+    width: 36px;
+    flex: none;
+    padding: 0;
+  }
+  .nh-chat-switch button svg {
+    display: none;
+  }
+}
+@container dialogue (max-width:375px) {
+  .nh-chat-bar .nh-clear-chat {
+    width: 32px;
+  }
+  .nh-chat-bar .nh-new-chat {
+    width: 32px;
+  }
+  .nh-chat-bar .nh-chat-switch button,
+  .nh-chat-bar .nh-writing-toggle {
+    padding-inline: 4px;
+  }
+}
+@container novel-desk (max-width:480px) {
+  .novel-desk .novel-desk-bar {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+  .novel-desk .novel-desk-bar .nh-switch-manuscript svg {
+    display: none;
+  }
+  .nh-manuscripts :is(header, footer, section) {
+    padding-inline: 13px;
+  }
+  .nh-manuscripts :is(input, textarea, select) {
+    font-size: 16px;
+  }
+}

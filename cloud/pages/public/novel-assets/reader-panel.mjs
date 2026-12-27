@@ -8,7 +8,7 @@ const topics = [
 ];
 export function createReaderPanel(React) {
   const h = React.createElement;
-  return function ReaderPanel({ book, path, hash, title, dirty, open }) {
+  return function ReaderPanel({ book, path, hash, title, dirty, open, onIdea }) {
     const feed = React.useRef(null),
       request = React.useRef(null),
       follow = React.useRef(true);
@@ -173,6 +173,32 @@ export function createReaderPanel(React) {
                 h('div', { className: 'nh-reader-question' }, question),
                 h('b', null, '追更书友'),
                 h('div', { className: 'nh-reader-text' }, answer || '正在读前文…'),
+                onIdea && i < rows.length
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'nh-reader-pass',
+                        disabled: busy || dirty,
+                        title: '放入当前稿的创作对话，发送前可以编辑',
+                        onClick: () => {
+                          try {
+                            onIdea(
+                              '请结合当前稿的情节考虑这条书友建议，给出适合本稿的发展方案。\n\n我问书友：' +
+                                question +
+                                '\n书友建议：' +
+                                answer,
+                            );
+                            fail('');
+                          } catch (e) {
+                            fail(e.message);
+                          }
+                        },
+                      },
+                      icon(React, 'spark'),
+                      '交给助手',
+                    )
+                  : null,
               ),
           ),
           error ? h('p', { role: 'alert' }, error) : null,
